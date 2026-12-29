@@ -51,6 +51,208 @@ fn client() -> Result<Client> {
         .build()?)
 }
 
+pub fn link_preview(args: &Value) -> Result<Value> {
+    let raw_url = require(args, "url")?;
+    let parsed = Url::parse(raw_url.trim()).map_err(|_| "Invalid URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http and https URLs are supported".into());
+    }
+    let host = parsed.host_str().ok_or("URL is missing a host")?;
+    // Block loopback, private, and link-local addresses to prevent SSRF.
+    if is_blocked_host(host) {
+        return Err("Local or private network URLs cannot be previewed".into());
+    }
+    let clean_url = parsed.as_str().to_owned();
+    let http = Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(7))
+        .user_agent("Mozilla/5.0 (compatible; Plico/1.0)")
+        .redirect(reqwest::redirect::Policy::limited(4))
+        .build()?;
+
+    let host_lc = host.to_ascii_lowercase();
+    let host_clean = host_lc.strip_prefix("www.").unwrap_or(&host_lc);
+
+    // YouTube oEmbed gives reliable title, channel name, and thumbnail without scraping.
+    if host_clean == "youtu.be" || host_clean.ends_with("youtube.com") {
+        let mut oembed = Url::parse("https://www.youtube.com/oembed")?;
+        oembed
+            .query_pairs_mut()
+            .append_pair("url", &clean_url)
+            .append_pair("format", "json");
+        if let Ok(resp) = http.get(oembed).send() {
+            if resp.status().is_success() {
+                if let Ok(data) = resp.json::<Value>() {
+                    let title = data["title"].as_str().unwrap_or("").trim().to_owned();
+                    let author = data["author_name"].as_str().unwrap_or("").trim().to_owned();
+                    let thumb = data["thumbnail_url"]
+                        .as_str()
+                        .filter(|s| s.starts_with("https://"))
+                        .unwrap_or("")
+                        .to_owned();
+                    if !title.is_empty() {
+                        return Ok(json!({
+                            "url": clean_url,
+                            "title": title,
+                            "description": author,
+                            "image": thumb,
+                            "site": "YouTube",
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut resp = http.get(&clean_url).send()?.error_for_status()?;
+    if let Some(final_host) = resp.url().host_str() {
+        if is_blocked_host(final_host) {
+            return Err("Redirected to a blocked private host".into());
+        }
+    }
+    let mut buf = Vec::with_capacity(64 * 1024);
+    resp.by_ref()
+        .take(256 * 1024)
+        .read_to_end(&mut buf)?;
+    let html = String::from_utf8_lossy(&buf);
+
+    let title = extract_meta(&html, "og:title")
+        .or_else(|| extract_meta(&html, "twitter:title"))
+        .or_else(|| extract_title(&html))
+        .unwrap_or_default();
+    let description = extract_meta(&html, "og:description")
+        .or_else(|| extract_meta(&html, "twitter:description"))
+        .or_else(|| extract_meta(&html, "description"))
+        .unwrap_or_default();
+    let image = extract_meta(&html, "og:image")
+        .or_else(|| extract_meta(&html, "twitter:image"))
+        .and_then(|src| {
+            let resolved = parsed.join(src.trim()).ok()?;
+            (resolved.scheme() == "https").then(|| resolved.to_string())
+        })
+        .unwrap_or_default();
+    let site = extract_meta(&html, "og:site_name")
+        .unwrap_or_else(|| host_clean.to_owned());
+
+    Ok(json!({
+        "url": clean_url,
+        "title": truncate_chars(&decode_html_entities(&title), 140),
+        "description": truncate_chars(&decode_html_entities(&description), 220),
+        "image": image,
+        "site": truncate_chars(&decode_html_entities(&site), 48),
+    }))
+}
+
+fn is_blocked_host(host: &str) -> bool {
+    let trimmed = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if trimmed == "localhost" || trimmed.ends_with(".local") || trimmed.ends_with(".internal") {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xFE00) == 0xFC00
+                    || (v6.segments()[0] & 0xFFC0) == 0xFE80
+            }
+        };
+    }
+    false
+}
+
+fn extract_meta(html: &str, name: &str) -> Option<String> {
+    let target = name.to_ascii_lowercase();
+    let mut rest = html;
+    while let Some(idx) = rest.to_ascii_lowercase().find("<meta") {
+        let after = &rest[idx + 5..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..end];
+        let tag_lc = tag.to_ascii_lowercase();
+        let has_key = ["property", "name"].iter().any(|attr| {
+            extract_attr(&tag_lc, attr).is_some_and(|v| v.trim() == target)
+        });
+        if has_key {
+            if let Some(content) = extract_attr(tag, "content") {
+                let clean = content.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_owned());
+                }
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    None
+}
+
+fn extract_attr(tag: &str, attr: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut search = 0usize;
+    while let Some(rel) = lower[search..].find(attr) {
+        let pos = search + rel;
+        let before_ok = pos == 0 || tag.as_bytes()[pos - 1].is_ascii_whitespace();
+        let after_pos = pos + attr.len();
+        if before_ok && lower[after_pos..].trim_start().starts_with('=') {
+            let eq_idx = after_pos + lower[after_pos..].find('=')? + 1;
+            let val_part = tag[eq_idx..].trim_start();
+            let first = val_part.chars().next()?;
+            if first == '"' || first == '\'' {
+                let inner = &val_part[1..];
+                let end = inner.find(first)?;
+                return Some(inner[..end].to_owned());
+            }
+            let end = val_part.find(char::is_whitespace).unwrap_or(val_part.len());
+            return Some(val_part[..end].to_owned());
+        }
+        search = after_pos;
+    }
+    None
+}
+
+fn extract_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let open_end = lower[start..].find('>')? + start + 1;
+    let close = lower[open_end..].find("</title>")? + open_end;
+    let raw = html[open_end..close].trim();
+    (!raw.is_empty()).then(|| raw.to_owned())
+}
+
+fn decode_html_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let count = input.chars().count();
+    if count <= max_chars {
+        input.to_owned()
+    } else {
+        let mut out: String = input.chars().take(max_chars.saturating_sub(3)).collect();
+        out.push_str("...");
+        out
+    }
+}
+
 pub fn gemini(store: &Store, args: &Value) -> Result<Value> {
     let key = store
         .setting("gemini_key")?

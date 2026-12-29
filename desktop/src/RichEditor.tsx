@@ -3,6 +3,7 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {Editor, EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps} from "@tiptap/react";
 import Highlight from "@tiptap/extension-highlight";
 import {Callout,calloutKinds} from "./Callout";
+import {Embed, type LinkPreviewData} from "./Embed";
 import {ContextMenu, pasteFromClipboard, type ContextAction} from "./ContextMenu";
 import {LiveMarkdown, normalizeIncomingMarkdown, shouldPreferMarkdownPaste} from "./liveMarkdown";
 import {SmartLink, detectLinkSite, isSingleHttpUrl, linkSiteLabel, parseRawUrlLines, prettyLinkLabel, shortHost} from "./smartLinks";
@@ -27,6 +28,7 @@ export type EditorServices = {
   attach: (name: string, data: string) => Promise<string>;
   attachment: (name: string) => Promise<string>;
   openLink: (href: string, label?: string) => void | Promise<void>;
+  fetchPreview?: (url: string) => Promise<LinkPreviewData>;
   requestFile?: () => void;
   requestClipboardImage?: () => void;
   report: (error: unknown) => void;
@@ -69,6 +71,7 @@ const blockCommands: BlockCommand[] = [
   {label:"To-do list",description:"Check items off as you go",icon:ListChecks,keywords:"todo task checklist checkbox toggle",run:e=>e.chain().focus().toggleTaskList().run()},
   {label:"Toggle",description:"A collapsible section",icon:CaretRight,keywords:"details disclosure",run:e=>e.chain().focus().setDetails().run()},
   {label:"Callout",description:"Highlight a thought or important detail",icon:Info,keywords:"notice info tip warning callout",run:e=>e.chain().focus().wrapIn("callout").run()},
+  {label:"Embed",description:"Link card or YouTube preview with offline cache",icon:LinkSimple,keywords:"embed bookmark card preview youtube video url link",run:e=>e.chain().focus().insertContent({type:"embed",attrs:{url:""}}).run()},
   {label:"Quote",description:"Set a passage apart",icon:Quotes,keywords:"blockquote",run:e=>e.chain().focus().toggleBlockquote().run()},
   {label:"Code block",description:"A block of monospaced text",icon:CodeBlock,keywords:"monospace programming",run:e=>e.chain().focus().toggleCodeBlock().run()},
   {label:"Table",description:"A simple three-column table",icon:TableIcon,run:e=>e.chain().focus().insertTable({rows:3,cols:3,withHeaderRow:true}).run()},
@@ -346,6 +349,10 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       SmartLink,
       Markdown.configure({markedOptions:{gfm:true}}),
       TaskList, TaskItem.configure({nested:true}), Callout, Highlight,
+      Embed.configure({
+        openLink:(href,label)=>latest.current.services.openLink(href,label),
+        fetchPreview:url=>latest.current.services.fetchPreview?latest.current.services.fetchPreview(url):Promise.reject(new Error("offline")),
+      }),
       Image.extend({addNodeView(){return ReactNodeViewRenderer(AttachmentImage);}}).configure({
         allowBase64:true,
         readAttachment:(name:string)=>latest.current.services.attachment(name),

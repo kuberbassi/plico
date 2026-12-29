@@ -9,6 +9,7 @@ type NativeBridge = {
   changed: (markdown: string) => void;
   attach: (name: string, data: string) => string;
   attachment: (name: string) => string;
+  linkPreview?: (url: string) => string;
   requestFile: () => void;
   requestClipboardImage: () => void;
   openLink: (href: string, label: string) => void;
@@ -39,6 +40,7 @@ function unwrap(response:string) {
 const services:EditorServices={
   attach:async(name,data)=>unwrap(bridge!.attach(name,data)),
   attachment:async name=>unwrap(bridge!.attachment(name)),
+  fetchPreview:async url=>JSON.parse(unwrap(bridge!.linkPreview!(url))),
   requestFile:()=>bridge?.requestFile(),
   requestClipboardImage:()=>bridge?.requestClipboardImage(),
   openLink:(href,label)=>bridge?.openLink(href,label??""),

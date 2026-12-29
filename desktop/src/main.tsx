@@ -378,6 +378,7 @@ function App() {
   const services: EditorServices = {
     attach: async (name, data) => { busy.current++; try { return await core<string>("attach", { name, data }); } finally { busy.current--; } },
     attachment: name => core<string>("attachment", { name }),
+    fetchPreview: url => core("link_preview", { url }),
     openLink, report,
   };
 

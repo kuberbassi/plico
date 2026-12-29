@@ -9,6 +9,15 @@ function previewLines(markdown:string):Line[] {
   let fenced=false;
   for(const source of markdown.slice(0,2400).split(/\r?\n/)){
     const line=source.trim();
+    const embedMatch=/^:::embed\s+\{([^}]*)\}\s*:::$/.exec(line);
+    if(embedMatch){
+      const titleMatch=/\btitle="([^"]+)"/.exec(embedMatch[1]);
+      const urlMatch=/\burl="([^"]+)"/.exec(embedMatch[1]);
+      const label=titleMatch?.[1]||(urlMatch?.[1]?prettyLinkLabel(urlMatch[1]):"Embedded link");
+      lines.push({kind:"text",text:label});
+      if(lines.length>=4)break;
+      continue;
+    }
     if(!line||/^:::[\w-]*/.test(line)||/^<\/?aside\b[^>]*>$/i.test(line)||/^[-*_]{3,}$/.test(line))continue;
     if(/^(?:\u0060{3,}|~{3,})/.test(line)){fenced=!fenced;continue;}
     if(/^\|?\s*:?-{3,}/.test(line))continue;

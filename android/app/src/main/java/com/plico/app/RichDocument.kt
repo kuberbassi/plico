@@ -303,6 +303,9 @@ private class DocumentBridge(
     @JavascriptInterface fun attachment(name: String): String = result {
         Core.call(context, "attachment", obj("name" to name))
     }
+    @JavascriptInterface fun linkPreview(url: String): String = result {
+        Core.call(context, "link_preview", obj("url" to url)).toString()
+    }
     private fun result(block: () -> Any): String = try {
         obj("ok" to true, "value" to block()).toString()
     } catch (error: Exception) {

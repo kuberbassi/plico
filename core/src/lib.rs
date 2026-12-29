@@ -1120,6 +1120,7 @@ impl Store {
                 Ok(json!(true))
             }
             "gemini" => online::gemini(self, args),
+            "link_preview" => online::link_preview(args),
             "drive_config" => online::configure(self, args),
             "drive_connect" => online::connect(self, args),
             "drive_exchange" => online::exchange(self, args),
@@ -1140,7 +1141,7 @@ pub fn dispatch(root: &Path, request: &str) -> String {
         let request: Value = serde_json::from_str(request)?;
         let _guard = if matches!(
             request["op"].as_str(),
-            Some("gemini" | "sync" | "drive_connect" | "drive_exchange")
+            Some("gemini" | "link_preview" | "sync" | "drive_connect" | "drive_exchange")
         ) {
             None
         } else {
