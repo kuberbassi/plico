@@ -72,8 +72,8 @@ fun escapeBuildConfig(raw: String): String =
 val googleOAuthClientId = readBuildEnvValue("PLICO_GOOGLE_CLIENT_ID")
 val googleOAuthClientSecret = readBuildEnvValue("PLICO_GOOGLE_CLIENT_SECRET")
 
-val appVersionName = providers.gradleProperty("appVersion").orElse("1.0.4").get()
-val appVersionCode = providers.gradleProperty("versionCode").orElse("1000004").get().toInt()
+val appVersionName = providers.gradleProperty("appVersion").orElse("1.0.5").get()
+val appVersionCode = providers.gradleProperty("versionCode").orElse("1000005").get().toInt()
 
 android {
     namespace = "com.plico.app"
