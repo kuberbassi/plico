@@ -155,10 +155,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   const [context,setContext]=useState<{x:number;y:number;actions:ContextAction[]}|null>(null);
   const [tableTools,setTableTools]=useState<Position|null>(null);
   const tableActive=useRef(false);
-  const [gutter,setGutter]=useState<{from:number;top:number;left:number}|null>(null);
+  const [gutter,setGutter]=useState<{from:number;top:number;left:number;dom:HTMLElement;isTask?:boolean}|null>(null);
   const [dropLine,setDropLine]=useState<{top:number;left:number;width:number}|null>(null);
-  const dragFromIndex = useRef<number | null>(null);
-  const dropTargetIndex = useRef<number | null>(null);
   const [colorMenu,setColorMenu]=useState<"highlight"|"text"|null>(null);
   const gutterTimer = useRef<number | null>(null);
   const cancelGutterHide = () => {
@@ -539,13 +537,26 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   },[editor]);
 
   const blockAt=(element:HTMLElement, current:Editor)=>{
+    // Prefer individual checklist items inside task lists so users can reorder single todos in notes.
+    const taskLi=element.closest('li[data-type="taskItem"]');
+    if(taskLi instanceof HTMLElement && current.view.dom.contains(taskLi)){
+      const pos=current.view.posAtDOM(taskLi,0);
+      if(pos>0){
+        const $pos=current.state.doc.resolve(pos);
+        for(let d=$pos.depth;d>0;d--){
+          if($pos.node(d).type.name==="taskItem"){
+            return {from:$pos.before(d),node:$pos.node(d),index:$pos.index(d-1),element:taskLi,isTask:true};
+          }
+        }
+      }
+    }
     const direct=Array.from(current.view.dom.children).find(child=>child===element||child.contains(element));
     if(!direct)return null;
     const index=Array.from(current.view.dom.children).indexOf(direct);
     if(index>=current.state.doc.childCount)return null;
     let offset=0;
     for(let n=0;n<index;n++)offset+=current.state.doc.child(n).nodeSize;
-    return {from:offset,node:current.state.doc.child(index),index,element:direct};
+    return {from:offset,node:current.state.doc.child(index),index,element:direct as HTMLElement,isTask:false};
   };
   const showContext=(x:number,y:number,element:HTMLElement,blockOnly=false)=>{
     if(!editor)return;
@@ -648,6 +659,106 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     setLink(null);
   };
 
+  const startHandleDrag=(downEvent:React.PointerEvent<HTMLButtonElement>)=>{
+    if(!editor||!gutter||downEvent.button!==0)return;
+    downEvent.preventDefault();
+    downEvent.stopPropagation();
+    const startX=downEvent.clientX;
+    const startY=downEvent.clientY;
+    const handleFrom=gutter.from;
+    const handleDom=gutter.dom;
+    const isTask=Boolean(gutter.isTask);
+    const parentList=isTask?handleDom.parentElement:editor.view.dom;
+    if(!parentList)return;
+    const siblings=Array.from(parentList.children).filter(el=>!isTask||el.getAttribute("data-type")==="taskItem") as HTMLElement[];
+    const fromIdx=siblings.indexOf(handleDom);
+    let dragging=false;
+    let targetIdx:number|null=null;
+
+    const cleanup=()=>{
+      window.removeEventListener("pointermove",onMove);
+      window.removeEventListener("pointerup",onUp);
+      window.removeEventListener("pointercancel",onUp);
+      document.body.classList.remove("is-dragging-block");
+      setDropLine(null);
+    };
+
+    const onMove=(moveEvent:PointerEvent)=>{
+      const dist=Math.hypot(moveEvent.clientX-startX,moveEvent.clientY-startY);
+      if(!dragging&&dist>=5){
+        dragging=true;
+        document.body.classList.add("is-dragging-block");
+        cancelGutterHide();
+      }
+      if(!dragging||fromIdx<0||!siblings.length)return;
+      const y=moveEvent.clientY;
+      let nextIdx=siblings.length;
+      let lineTop=siblings[siblings.length-1].getBoundingClientRect().bottom+2;
+      for(let i=0;i<siblings.length;i++){
+        const r=siblings[i].getBoundingClientRect();
+        if(y<r.top+r.height/2){
+          nextIdx=i;
+          lineTop=r.top-2;
+          break;
+        }
+      }
+      targetIdx=nextIdx;
+      const rect=parentList.getBoundingClientRect();
+      setDropLine({top:lineTop,left:rect.left,width:rect.width});
+    };
+
+    const onUp=(upEvent:PointerEvent)=>{
+      const wasDragging=dragging;
+      const finalTarget=targetIdx;
+      cleanup();
+      if(!wasDragging){
+        showContext(upEvent.clientX,upEvent.clientY,handleDom,true);
+        return;
+      }
+      if(finalTarget===null||fromIdx<0||finalTarget===fromIdx||finalTarget===fromIdx+1)return;
+      if(isTask){
+        const $resolved=editor.state.doc.resolve(handleFrom+1);
+        for(let d=$resolved.depth;d>0;d--){
+          if($resolved.node(d).type.name==="taskList"){
+            const listNode=$resolved.node(d);
+            const listPos=$resolved.before(d);
+            if(fromIdx>=listNode.childCount)return;
+            const moved=listNode.child(fromIdx);
+            let delPos=listPos+1;
+            for(let i=0;i<fromIdx;i++)delPos+=listNode.child(i).nodeSize;
+            let insPos=listPos+1;
+            for(let i=0;i<Math.min(finalTarget,listNode.childCount);i++)insPos+=listNode.child(i).nodeSize;
+            const tr=editor.state.tr.delete(delPos,delPos+moved.nodeSize);
+            const mapped=finalTarget>fromIdx?insPos-moved.nodeSize:insPos;
+            tr.insert(Math.max(listPos+1,Math.min(mapped,tr.doc.content.size)),moved);
+            editor.view.dispatch(tr);
+            editor.commands.focus();
+            setGutter(null);
+            return;
+          }
+        }
+        return;
+      }
+      const doc=editor.state.doc;
+      if(fromIdx>=doc.childCount)return;
+      const moved=doc.child(fromIdx);
+      let delPos=0;
+      for(let i=0;i<fromIdx;i++)delPos+=doc.child(i).nodeSize;
+      let insPos=0;
+      for(let i=0;i<Math.min(finalTarget,doc.childCount);i++)insPos+=doc.child(i).nodeSize;
+      const tr=editor.state.tr.delete(delPos,delPos+moved.nodeSize);
+      const mapped=finalTarget>fromIdx?insPos-moved.nodeSize:insPos;
+      tr.insert(Math.max(0,Math.min(mapped,tr.doc.content.size)),moved);
+      editor.view.dispatch(tr);
+      editor.commands.focus();
+      setGutter(null);
+    };
+
+    window.addEventListener("pointermove",onMove);
+    window.addEventListener("pointerup",onUp);
+    window.addEventListener("pointercancel",onUp);
+  };
+
   return <div className="rich-editor" onContextMenu={event=>{
       if (!window.matchMedia("(pointer:fine)").matches) return;
       event.preventDefault();event.stopPropagation();
@@ -656,72 +767,21 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         if(pos)editor.commands.setTextSelection(pos.pos);
       }
       showContext(event.clientX,event.clientY,event.target as HTMLElement);
-    }} onDragOver={event=>{
-      if(!editor||dragFromIndex.current===null)return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect="move";
-      const children=Array.from(editor.view.dom.children) as HTMLElement[];
-      if(!children.length)return;
-      const y=event.clientY;
-      let targetIdx=children.length;
-      let lineTop=children[children.length-1].getBoundingClientRect().bottom+2;
-      for(let i=0;i<children.length;i++){
-        const r=children[i].getBoundingClientRect();
-        if(y<r.top+r.height/2){
-          targetIdx=i;
-          lineTop=r.top-2;
-          break;
-        }
-      }
-      dropTargetIndex.current=targetIdx;
-      const edRect=editor.view.dom.getBoundingClientRect();
-      setDropLine({top:lineTop,left:edRect.left,width:edRect.width});
-    }} onDrop={event=>{
-      if(!editor||dragFromIndex.current===null)return;
-      event.preventDefault();
-      const fromIdx=dragFromIndex.current;
-      const toIdx=dropTargetIndex.current;
-      dragFromIndex.current=null;
-      dropTargetIndex.current=null;
-      setDropLine(null);
-      if(toIdx===null||toIdx===fromIdx||toIdx===fromIdx+1)return;
-      const doc=editor.state.doc;
-      if(fromIdx<0||fromIdx>=doc.childCount)return;
-      const node=doc.child(fromIdx);
-      let fromPos=0;
-      for(let i=0;i<fromIdx;i++)fromPos+=doc.child(i).nodeSize;
-      let insertPos=0;
-      for(let i=0;i<Math.min(toIdx,doc.childCount);i++)insertPos+=doc.child(i).nodeSize;
-      const tr=editor.state.tr.delete(fromPos,fromPos+node.nodeSize);
-      const mappedInsert=toIdx>fromIdx?insertPos-node.nodeSize:insertPos;
-      tr.insert(Math.max(0,Math.min(mappedInsert,tr.doc.content.size)),node);
-      editor.view.dispatch(tr);
-      editor.commands.focus();
     }} onMouseMove={event=>{
       if(!editor||context||event.buttons)return;
       cancelGutterHide();
       const block=blockAt(event.target as HTMLElement,editor);
-      if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left});}
+      if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left,dom:block.element,isTask:block.isTask});}
     }} onMouseLeave={()=>{scheduleGutterHide();}}>
     {dropLine&&createPortal(<div className="block-drop-line" style={{top:dropLine.top,left:dropLine.left,width:dropLine.width}}/>,document.body)}
-    {editor&&gutter&&gutter.left>=56&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-60}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide} onMouseDown={event=>event.preventDefault()}>
-      <button title="Insert block below" aria-label="Insert block below" onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
+    {editor&&gutter&&gutter.left>=56&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-60}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
+      <button title="Insert block below" aria-label="Insert block below" onMouseDown={e=>e.preventDefault()} onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
       <button
-        draggable
+        type="button"
+        className="gutter-drag-handle"
         title="Drag to reorder · Click for block actions"
         aria-label="Block actions"
-        onDragStart={event=>{
-          const dom=editor.view.nodeDOM(gutter.from);
-          const children=Array.from(editor.view.dom.children);
-          const idx=dom instanceof HTMLElement?children.indexOf(dom):-1;
-          if(idx<0){event.preventDefault();return;}
-          dragFromIndex.current=idx;
-          event.dataTransfer.effectAllowed="move";
-          event.dataTransfer.setData("text/plain","");
-          if(dom instanceof HTMLElement)event.dataTransfer.setDragImage(dom,12,12);
-        }}
-        onDragEnd={()=>{dragFromIndex.current=null;dropTargetIndex.current=null;setDropLine(null);}}
-        onClick={event=>{const node=editor.view.nodeDOM(gutter.from);if(node instanceof HTMLElement)showContext(event.clientX,event.clientY,node,true);}}
+        onPointerDown={startHandleDrag}
       ><DotsSixVertical size={19}/></button>
     </div>,document.body)}
     {editor&&tableTools&&!slash&&!context&&createPortal(<div className="table-tools" role="toolbar" aria-label="Table tools" style={{left:tableTools.left,top:tableTools.top}} onMouseDown={event=>event.preventDefault()}>

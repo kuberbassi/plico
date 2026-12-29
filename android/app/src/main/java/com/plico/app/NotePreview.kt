@@ -35,7 +35,7 @@ private val previewTask=Regex("^[-*+]\\s+\\[([ xX])]\\s*(.*)$")
 private val previewHeading=Regex("^(#{1,6})\\s+(.+)$")
 private val previewBullet=Regex("^[-*+]\\s+(.+)$")
 private val previewOrdered=Regex("^(\\d+[.)])\\s+(.+)$")
-private val previewEmbed=Regex("^:::embed\\s+\\{([^}]*)}\\s*:::$")
+private val previewEmbed=Regex("^:::embed\\s+\\{([^}]*)\\}\\s*:::$")
 private val inlineMark=Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|==[^=]+==|`[^`]+`|\\*[^*]+\\*|_[^_]+_)")
 
 private fun shortUrlPreview(raw:String):String = runCatching {

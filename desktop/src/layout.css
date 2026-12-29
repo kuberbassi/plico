@@ -218,6 +218,10 @@ kbd {
 .notes-grid .stack-add { justify-self: start; }
 .notes-grid .stack-add, .notes-grid .empty-copy { grid-column: 1 / -1; }
 .stack-row { display: flex; align-items: center; min-height: 40px; padding: 4px 8px; gap: 10px; border-radius: 6px; color: var(--secondary); }
+.todo-drag-handle { display: grid; place-items: center; width: 22px; height: 28px; flex-shrink: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: grab; padding: 0; opacity: 0.35; transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease; touch-action: none; }
+.todo-row:hover .todo-drag-handle, .todo-drag-handle:focus-visible { opacity: 0.9; }
+.todo-drag-handle:hover { background: var(--selected); color: var(--ink); }
+.todo-drag-handle:active { cursor: grabbing; }
 .note-card {
   position: relative;
   min-width: 0;

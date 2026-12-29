@@ -293,6 +293,9 @@
 .callout-picker-dot { display: grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; }
 .callout-picker-remove { border-top: 1px solid var(--line) !important; margin-top: 3px; padding-top: 9px !important; color: #db6a72 !important; }
 .block-drop-line { position: fixed; z-index: 55; height: 3px; border-radius: 999px; background: var(--accent); pointer-events: none; box-shadow: 0 0 0 2px color-mix(in srgb,var(--accent),transparent 78%); }
+.gutter-drag-handle { cursor: grab; touch-action: none; }
+.gutter-drag-handle:active { cursor: grabbing; }
+body.is-dragging-block, body.is-dragging-block * { cursor: grabbing !important; user-select: none !important; }
 .color-popover { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 5px; padding: 6px; border-radius: 999px; background: var(--popover); border: 1px solid color-mix(in srgb,var(--line),transparent 55%); box-shadow: 0 10px 26px -10px rgba(9,14,35,.3); }
 .color-swatch { width: 24px !important; height: 24px !important; border-radius: 999px !important; border: 1px solid var(--line) !important; display: grid; place-items: center; font-size: 12px; font-weight: 700; cursor: pointer; padding: 0; }
 .color-swatch-text.color-blue { color: #60a5fa !important; }

@@ -14,7 +14,7 @@ import {
   Archive as ArchiveBox, ArrowLeft, Bell, BookOpenText, CaretDown, CaretRight,
   CheckSquare, Clock, DotsThree, DownloadSimple, FileText, Folder,
   FolderPlus, Gear, ListChecks, MagnifyingGlass, Plus, SidebarSimple, Star, TextAlignLeft,
-  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Sun, Moon, SquaresFour, Rows,
+  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Sun, Moon, SquaresFour, Rows, DotsSixVertical,
 } from "@phosphor-icons/react";
 import type { EditorServices } from "./RichEditor";
 const RichEditor = lazy(() => import("./RichEditor").then(module => ({ default: module.RichEditor })));
@@ -444,9 +444,50 @@ function App() {
         );
       });
 
-  const renderItem = (item: Item) =>
+  const todoRowRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const startTodoDrag = (downEvent: React.PointerEvent<HTMLButtonElement>, itemId: string, list: Item[]) => {
+    if (downEvent.button !== 0 || query.trim() || view === "recent") return;
+    downEvent.preventDefault();
+    downEvent.stopPropagation();
+    const fromIdx = list.findIndex(t => t.id === itemId);
+    if (fromIdx < 0) return;
+    let targetIdx = fromIdx;
+    document.body.classList.add("is-dragging-block");
+    const onMove = (ev: PointerEvent) => {
+      const y = ev.clientY;
+      let nextIdx = list.length;
+      for (let i = 0; i < list.length; i++) {
+        const el = todoRowRefs.current.get(list[i].id);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (y < r.top + r.height / 2) { nextIdx = i; break; }
+      }
+      targetIdx = nextIdx;
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("is-dragging-block");
+      if (targetIdx === fromIdx || targetIdx === fromIdx + 1) return;
+      const reordered = list.slice();
+      const [moved] = reordered.splice(fromIdx, 1);
+      reordered.splice(targetIdx > fromIdx ? targetIdx - 1 : targetIdx, 0, moved);
+      const topStamp = Math.max(...reordered.map(t => t.createdAt), Date.now());
+      reordered.forEach((todo, index) => {
+        const nextCreated = topStamp - index;
+        if (todo.createdAt !== nextCreated) update(todo.id, { createdAt: nextCreated });
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  const renderItem = (item: Item, todoSiblings?: Item[]) =>
     item.kind === "todo" ? (
       <motion.div
+        ref={el => { if (el) todoRowRefs.current.set(item.id, el); else todoRowRefs.current.delete(item.id); }}
         layout="position"
         layoutId={"entry-" + item.id}
         initial={{ opacity: 0, y: -16, scale: 0.97 }}
@@ -456,6 +497,17 @@ function App() {
         key={item.id}
         onContextMenu={event => { if (!(event.target instanceof HTMLInputElement) || event.target.type === "checkbox") itemContext(event, item.id); }}
       >
+        {todoSiblings && !query.trim() && view !== "recent" && (
+          <button
+            type="button"
+            className="todo-drag-handle"
+            title="Drag to reorder todo"
+            aria-label="Drag to reorder todo"
+            onPointerDown={event => startTodoDrag(event, item.id, todoSiblings)}
+          >
+            <DotsSixVertical size={16} />
+          </button>
+        )}
         <input type="checkbox" className="todo-checkbox" checked={item.completed} aria-label={`Complete ${titleOf(item)}`} onChange={event => update(item.id, { completed: event.target.checked })} />
         <input
           ref={element => { if (element) todoInputs.current.set(item.id, element); else todoInputs.current.delete(item.id); }}
@@ -718,7 +770,7 @@ function App() {
                           <small>{notes.length}</small>
                           {canAdd && <button className="icon small" aria-label="Add note" title="Add note" onClick={() => void create("note")}><Plus size={18} /></button>}
                         </div>
-                        <div className={notesLayout === "grid" ? "notes-grid" : "notes-list"}>{notes.map(renderItem)}</div>
+                        <div className={notesLayout === "grid" ? "notes-grid" : "notes-list"}>{notes.map(item => renderItem(item))}</div>
                         {notes.length === 0 && (
                           <button className="empty-card" disabled={!canAdd} onClick={() => void create("note")}>
                             <FileText size={25} weight="duotone" />
@@ -745,14 +797,14 @@ function App() {
                             </div>
                           </div>
                         )}
-                        <div className="item-stack">{todos.map(renderItem)}</div>
+                        <div className="item-stack">{todos.map(item => renderItem(item, todos))}</div>
                         {canAdd && <button className="stack-add" onClick={() => void create("todo")}><Plus size={18} />Add todo</button>}
                         {!todos.length && !canAdd && <p className="empty-copy">No todos</p>}
                       </section>
                     </div>
                   ) : (
                     <div className={visible.length > 0 && visible.every(item => item.kind === "note") && view !== "todos" ? (notesLayout === "grid" ? "notes-grid" : "notes-list") : "item-stack"}>
-                      {visible.map(renderItem)}
+                      {visible.map(item => renderItem(item, view === "todos" ? visible : undefined))}
                       {visible.length === 0 && query && <p className="empty-copy">No matching items</p>}
                       {visible.length === 0 && view === "archive" && <p className="empty-copy">Your archive is empty</p>}
                       {view === "bin" && (
