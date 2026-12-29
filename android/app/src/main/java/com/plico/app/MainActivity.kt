@@ -12,7 +12,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
@@ -77,7 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.google.android.gms.auth.api.identity.Identity
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -133,6 +132,7 @@ class MainActivity: ComponentActivity() {
         if (com.plico.app.updates.AndroidUpdateManager(this).isAutomaticCheckDue()) {
             com.plico.app.updates.UpdateScheduler.checkNowAsync(this)
         }
+        handleOAuthIntent(intent)
         setContent {
             val prefs=remember{getSharedPreferences("plico",Context.MODE_PRIVATE)}
             var themeMode by remember{mutableStateOf(prefs.getString("theme_mode","system")?:"system")}
@@ -156,8 +156,28 @@ class MainActivity: ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch { Drive.completePendingOAuth() }
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme == "com.plico.app" && uri.path == "/oauth2redirect") {
+            lifecycleScope.launch { Drive.completePendingOAuth() }
+        }
+    }
+
     override fun onDestroy() {
-        if (!isChangingConfigurations) WarmEditorPool.destroy()
+        if (!isChangingConfigurations) {
+            Drive.cancelPendingOAuth()
+            WarmEditorPool.destroy()
+        }
         super.onDestroy()
     }
 }
@@ -224,97 +244,27 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
             finally{syncing=false}
         }
     }
-    fun friendlyGoogleAuthError(t: Throwable): String {
-        val code = (t as? com.google.android.gms.common.api.ApiException)?.statusCode
-        return when (code) {
-            10 -> "Google OAuth mismatch (code 10). Verify package com.plico.app and release SHA-1 in Google Cloud Console."
-            12501 -> "Google sign-in was cancelled."
-            7 -> "Network error while connecting to Google Drive."
-            else -> t.message?.takeIf { it.isNotBlank() } ?: "Google Drive authorization failed."
-        }
-    }
-    fun authorize(token:String) {
-        connectingDrive=true;driveError=null
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO){
-                    Core.call(context,"drive_config",obj("accessToken" to token))
-                    Core.call(context,"sync")
-                    Reminders.schedule(context)
-                }
-                Drive.setEnabled(context,true)
-                connected=true
-                driveError=null
-                refresh()
-                snackbar.showSnackbar("Google Drive connected & synced.")
-            } catch(e:Exception) {
-                Drive.setEnabled(context,false)
-                connected=false
-                val msg=e.message?.takeIf{it.isNotBlank()}?:"Couldn't sync with Google Drive."
-                driveError=msg
-                error(IllegalStateException(msg))
-            } finally {
-                connectingDrive=false
-            }
-        }
-    }
-    val googleResolution=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
-        if(result.resultCode==android.app.Activity.RESULT_OK) {
-            try {
-                val authResult = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(result.data)
-                val token = authResult.accessToken
-                if (token != null) {
-                    authorize(token)
-                } else {
-                    connectingDrive=false
-                    val msg="Google did not return an access token."
-                    driveError=msg
-                    error(IllegalStateException(msg))
-                }
-            } catch(e:Exception) {
-                connectingDrive=false
-                val msg=friendlyGoogleAuthError(e)
-                driveError=msg
-                error(IllegalStateException(msg))
-            }
-        } else {
-            connectingDrive=false
-            val msg="Google sign-in was cancelled."
-            driveError=msg
-            error(IllegalStateException(msg))
-        }
-    }
     fun connect() {
         if(connectingDrive)return
         connectingDrive=true;driveError=null
-        Identity.getAuthorizationClient(context).authorize(Drive.request())
-            .addOnSuccessListener { result ->
-                if(result.hasResolution()) {
-                    val intent = result.pendingIntent
-                    if (intent != null) {
-                        googleResolution.launch(IntentSenderRequest.Builder(intent).build())
-                    } else {
-                        connectingDrive=false
-                        val msg="Google sign-in prompt could not be opened."
-                        driveError=msg
-                        error(IllegalStateException(msg))
-                    }
-                } else {
-                    val token = result.accessToken
-                    if (token != null) authorize(token)
-                    else {
-                        connectingDrive=false
-                        val msg="Google did not return an access token."
-                        driveError=msg
-                        error(IllegalStateException(msg))
-                    }
-                }
-            }.addOnFailureListener {
+        Drive.launchOneClickSignIn(
+            activityContext=context,
+            onConnected={
+                connected=true
                 connectingDrive=false
-                val msg=friendlyGoogleAuthError(it)
+                driveError=null
+                scope.launch {
+                    try { refresh() } catch(e:Exception){ error(e) }
+                    snackbar.showSnackbar("Google Drive connected & synced.")
+                }
+            },
+            onError={ msg ->
+                connectingDrive=false
+                connected=false
                 driveError=msg
                 error(IllegalStateException(msg))
-            }
+            },
+        )
     }
     fun patch(id:String, value:JSONObject) {
         editGeneration++
@@ -721,7 +671,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
             }
         }
         "settings" -> SettingsDialog(settings,connected,connectingDrive,driveError,syncing,themeMode=themeMode,onThemeMode=onThemeMode,onDismiss={dialog=""},onConnect=::connect,onSync=::sync,onRefresh={scope.launch{try{refresh()}catch(e:Exception){error(e)}}},onError=::error,onDisconnect={
-            Drive.setEnabled(context,false);connected=false;driveError=null
+            Drive.cancelPendingOAuth();Drive.setEnabled(context,false);connected=false;driveError=null
             scope.launch{withContext(io){Core.call(context,"drive_disconnect")};refresh()}
         },onGemini={key,model->scope.launch{try{withContext(io){Core.call(context,"gemini_config",if(key==null)obj("model" to model)else obj("key" to key,"model" to model))};refresh()}catch(e:Exception){error(e)}}})
     }

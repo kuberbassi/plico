@@ -46,6 +46,32 @@ gradle.taskGraph.whenReady {
     }
 }
 
+fun readBuildEnvValue(key: String): String {
+    System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val candidates = listOf(
+        File(rootDir.parentFile, ".env"),
+        File(rootDir, "local.properties"),
+    )
+    for (file in candidates) {
+        if (!file.exists()) continue
+        file.readLines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+            val idx = trimmed.indexOf('=')
+            if (idx > 0 && trimmed.substring(0, idx).trim() == key) {
+                return trimmed.substring(idx + 1).trim().trim('"', '\'')
+            }
+        }
+    }
+    return ""
+}
+
+fun escapeBuildConfig(raw: String): String =
+    raw.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val googleOAuthClientId = readBuildEnvValue("PLICO_GOOGLE_CLIENT_ID")
+val googleOAuthClientSecret = readBuildEnvValue("PLICO_GOOGLE_CLIENT_SECRET")
+
 val appVersionName = providers.gradleProperty("appVersion").orElse("1.0.4").get()
 val appVersionCode = providers.gradleProperty("versionCode").orElse("1000004").get().toInt()
 
@@ -59,6 +85,8 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
+        buildConfigField("String", "PLICO_GOOGLE_CLIENT_ID", "\"${escapeBuildConfig(googleOAuthClientId)}\"")
+        buildConfigField("String", "PLICO_GOOGLE_CLIENT_SECRET", "\"${escapeBuildConfig(googleOAuthClientSecret)}\"")
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -108,7 +136,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
-    implementation("com.google.android.gms:play-services-auth:22.0.0")
+    implementation("androidx.browser:browser:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("net.i2p.crypto:eddsa:0.3.0")
 }

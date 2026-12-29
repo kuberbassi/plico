@@ -168,10 +168,9 @@ function App() {
     const changed = listen("workspace-changed", () => { if (!document.hidden) refresh().catch(report); });
     const visibility = () => { if (document.hidden) void flushEdits(); else refresh().catch(report); };
     document.addEventListener("visibilitychange", visibility);
-    const hidden = listen<number>("workspace-backgrounded", async event => {
+    const hidden = listen("workspace-backgrounded", async () => {
+      // Keep the WebView2 window hidden & warm so reopening from the tray is instant.
       await flushEdits();
-      if (backgroundState.current.modal || backgroundState.current.busy || busy.current) return;
-      await invoke("release_hidden_window", { generation: event.payload }).catch(report);
     });
     const quit = listen("workspace-quit", async () => { await flushEdits(); await invoke("quit_plico").catch(report); });
     const runTrayAction = (action: string | null) => { if (action) trayActionRef.current(action); };
