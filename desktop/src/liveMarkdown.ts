@@ -5,13 +5,45 @@ import type { MarkType, NodeType } from "@tiptap/pm/model";
 const LIVE_MD_KEY = new PluginKey("plicoLiveMarkdown");
 const LIVE_MD_META = "plico-live-md";
 
+export function detectCalloutKind(rawContent: string): "info" | "tip" | "warning" | "important" {
+  const sample = rawContent.trimStart().slice(0, 32).toLowerCase();
+  if (/^(?:💡|tip\b|hint\b|pro\s?tip\b)/.test(sample)) return "tip";
+  if (/^(?:⚠|warning\b|caution\b)/.test(sample)) return "warning";
+  if (/^(?:📌|❗|‼|important\b|note\b)/.test(sample)) return "important";
+  return "info";
+}
+
+function convertAsideCallouts(markdown: string): string {
+  if (!/<\/?aside\b/i.test(markdown)) return markdown;
+  const parts: string[] = [];
+  const fenceRegex = /(^|\n)(```|~~~)[\s\S]*?(?:\n\2[^\n]*|$)/g;
+  let last = 0;
+  const transformChunk = (chunk: string) =>
+    chunk.replace(/<aside\b[^>]*>([\s\S]*?)<\/aside>/gi, (_match, inner: string) => {
+      const body = inner.replace(/^\n+|\n+$/g, "").trim();
+      const kind = detectCalloutKind(body);
+      return `\n\n:::callout {kind="${kind}"}\n${body || " "}\n:::\n\n`;
+    });
+
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(markdown)) !== null) {
+    parts.push(transformChunk(markdown.slice(last, match.index)));
+    parts.push(match[0]);
+    last = match.index + match[0].length;
+  }
+  parts.push(transformChunk(markdown.slice(last)));
+  return parts.join("").replace(/\n{3,}/g, "\n\n");
+}
+
 /**
  * Unescapes Markdown delimiters that were previously persisted as literal
- * backslash-escaped tokens (e.g. `\*\*bold\*\*`) outside code blocks/inline code.
+ * backslash-escaped tokens (e.g. `\*\*bold\*\*`) and converts Notion `<aside>`
+ * callouts into Plico `:::callout` blocks outside code blocks/inline code.
  */
 export function normalizeIncomingMarkdown(markdown: string): string {
-  if (!markdown.includes("\\")) return markdown;
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const withCallouts = convertAsideCallouts(markdown.replace(/\r\n/g, "\n"));
+  if (!withCallouts.includes("\\")) return withCallouts;
+  const lines = withCallouts.split("\n");
   let fence: string | null = null;
   return lines
     .map((line) => {
@@ -43,10 +75,12 @@ export function normalizeIncomingMarkdown(markdown: string): string {
 /**
  * Detects when clipboard plain text contains Markdown syntax that is NOT
  * already represented by semantic HTML tags (e.g., copying Markdown from chat
- * apps that wrap raw `**text**` inside `<p>` or `<li>` tags).
+ * apps or Notion `<aside>` callouts wrapped as plain text).
  */
 export function shouldPreferMarkdownPaste(plain: string, html: string): boolean {
   if (!plain) return false;
+  const hasAside = /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(plain);
+  if (hasAside && !/<aside\b/i.test(html || "")) return true;
   const hasBlockMd = /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s+\[[ xX]\]\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(plain);
   const hasInlineMd = /\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|==[^=\n]+==|\[[^\]\n]+\]\((?:https?:|mailto:|attachment:)[^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|`[^`\n]+`/.test(plain);
   if (!hasBlockMd && !hasInlineMd) return false;

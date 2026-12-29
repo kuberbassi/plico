@@ -5,6 +5,7 @@ import Highlight from "@tiptap/extension-highlight";
 import {Callout,calloutKinds} from "./Callout";
 import {ContextMenu, pasteFromClipboard, type ContextAction} from "./ContextMenu";
 import {LiveMarkdown, normalizeIncomingMarkdown, shouldPreferMarkdownPaste} from "./liveMarkdown";
+import {SmartLink, detectLinkSite, isSingleHttpUrl, linkSiteLabel, parseRawUrlLines, prettyLinkLabel, shortHost} from "./smartLinks";
 import StarterKit from "@tiptap/starter-kit";
 import {Markdown} from "@tiptap/markdown";
 import TaskList from "@tiptap/extension-task-list";
@@ -17,7 +18,7 @@ import {
   TextT, TextHOne, TextHTwo, TextHThree, ListBullets, ListNumbers, ListChecks,
   CodeBlock, Quotes, Table as TableIcon, TextB, TextItalic, TextStrikethrough,
   Code, LinkSimple, Image as ImageIcon, Paperclip, Plus, Minus, CaretRight,
-  TextAlignLeft, X, Info, DotsThree, Highlighter, TextUnderline, DotsSixVertical, Copy, Scissors, ClipboardText, ArrowUp, ArrowDown, Trash, ArrowCounterClockwise, ArrowClockwise, ArrowSquareOut, Rows, Columns, SelectionAll, type Icon,
+  TextAlignLeft, X, Info, DotsThree, Highlighter, TextUnderline, DotsSixVertical, Copy, Scissors, ClipboardText, ArrowUp, ArrowDown, Trash, ArrowCounterClockwise, ArrowClockwise, ArrowSquareOut, Rows, Columns, SelectionAll, PencilSimple, LinkBreak, Check, type Icon,
 } from "@phosphor-icons/react";
 import DOMPurify from "dompurify";
 import "./editor.css";
@@ -77,7 +78,8 @@ const blockCommands: BlockCommand[] = [
 function matchesMarkdown(text: string) {
   return /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(text)
     || /(?:^|\n):::(?:callout|details)\b/.test(text)
-    || /\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\n]+\)|![[^\]\n]*\]\([^)\n]+\)|~~[^~\n]+~~/.test(text);
+    || /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(text)
+    || /\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|~~[^~\n]+~~/.test(text);
 }
 
 function mimeFor(name: string) {
@@ -143,7 +145,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   const [activeIndex,setActiveIndex] = useState(0);
   const indexRef = useRef(0);
   const dismissed = useRef<Range|null>(null);
-  const [link,setLink] = useState<{value:string;range:Range;position:Position}|null>(null);
+  const [link,setLink] = useState<{value:string;label:string;range:Range;position:Position;mode:"view"|"edit"}|null>(null);
+  const [linkCopied,setLinkCopied] = useState(false);
   const [context,setContext]=useState<{x:number;y:number;actions:ContextAction[]}|null>(null);
   const [tableTools,setTableTools]=useState<Position|null>(null);
   const tableActive=useRef(false);
@@ -339,7 +342,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
 
   const editor = useEditor({
     extensions:[
-      StarterKit.configure({link:{openOnClick:false,protocols:["attachment"],autolink:true}}),
+      StarterKit.configure({link:false}),
+      SmartLink,
       Markdown.configure({markedOptions:{gfm:true}}),
       TaskList, TaskItem.configure({nested:true}), Callout, Highlight,
       Image.extend({addNodeView(){return ReactNodeViewRenderer(AttachmentImage);}}).configure({
@@ -358,8 +362,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     editorProps:{
       attributes:{class:"document-content","aria-label":"Note content","data-testid":"rich-editor",spellcheck:"true"},
       transformPastedHTML:html=>DOMPurify.sanitize(html,{
-        ADD_TAGS:["details","summary"],
-        ADD_ATTR:["data-type","data-checked","data-open","data-language","data-kind"],
+        ADD_TAGS:["details","summary","aside"],
+        ADD_ATTR:["data-type","data-checked","data-open","data-language","data-kind","data-link-site","title"],
         ALLOWED_URI_REGEXP:/^(?:(?:https?|mailto|attachment):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
       }),
       handlePaste:(_view,event)=>{
@@ -369,17 +373,46 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         if(files.length){void insertFiles(files);return true;}
         const text=clipboard.getData("text/plain");
         const html=clipboard.getData("text/html");
-        if(shouldPreferMarkdownPaste(text, html) || (text&&matchesMarkdown(text)&&(!html||!/<(?:h[1-6]|strong|b|em|i|ul|ol|li|table|blockquote|pre|code|a|img)\b/i.test(html)))){
-          return editorRef.current?.commands.insertContent(normalizeIncomingMarkdown(text),{contentType:"markdown"})??false;
+        const current=editorRef.current;
+        // Notion-style link paste: wrap selected text in URL, or prettify raw URLs when pasting plain URL lines.
+        if(current&&text&&isSingleHttpUrl(text)&&!current.state.selection.empty){
+          current.chain().focus().extendMarkRange("link").setLink({href:text.trim()}).run();
+          return true;
+        }
+        const rawUrls=text&&(!html||!/<a\b[^>]*>[^<]*[a-z]/i.test(html)||new RegExp("^\\s*https?://","i").test(text.trim()))?parseRawUrlLines(text):null;
+        if(current&&rawUrls&&!html.includes("<a")){
+          if(rawUrls.length===1){
+            const url=rawUrls[0];
+            current.chain().focus().insertContent({type:"text",text:prettyLinkLabel(url),marks:[{type:"link",attrs:{href:url}}]}).run();
+            return true;
+          }
+          current.chain().focus().insertContent(rawUrls.map(url=>({
+            type:"paragraph",
+            content:[{type:"text",text:prettyLinkLabel(url),marks:[{type:"link",attrs:{href:url}}]}],
+          }))).run();
+          return true;
+        }
+        if(shouldPreferMarkdownPaste(text, html) || (text&&matchesMarkdown(text)&&(!html||!/<(?:h[1-6]|strong|b|em|i|ul|ol|li|table|blockquote|pre|code|a|img|aside)\b/i.test(html)))){
+          return current?.commands.insertContent(normalizeIncomingMarkdown(text),{contentType:"markdown"})??false;
         }
         return false;
       },
-      handleClick:(_view,_pos,event)=>{
+      handleClick:(_view,pos,event)=>{
         const target=(event.target as HTMLElement).closest("a");
-        if(!target)return false;
+        if(!target){setLink(null);return false;}
         const href=target.getAttribute("href")||"";
         if(href.startsWith("attachment:")||((event.ctrlKey||event.metaKey)&&/^https?:/i.test(href))){
           event.preventDefault();void latest.current.services.openLink(href,target.textContent||undefined);return true;
+        }
+        const current=editorRef.current;
+        if(current&&href){
+          event.preventDefault();
+          current.chain().setTextSelection(pos).extendMarkRange("link").run();
+          const {from,to}=current.state.selection;
+          setLinkCopied(false);
+          setSelection(null);
+          setLink({value:href,label:current.state.doc.textBetween(from,to),range:{from,to},position:positionAt(current,from),mode:"view"});
+          return true;
         }
         return false;
       },
@@ -501,7 +534,10 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   const beginLink=()=>{
     if(!editor)return;
     const range={from:editor.state.selection.from,to:editor.state.selection.to};
-    setLink({value:String(editor.getAttributes("link").href??""),range,position:positionAt(editor,range.from,true)});
+    const existingHref=String(editor.getAttributes("link").href??"");
+    const existingLabel=editor.state.doc.textBetween(range.from,range.to);
+    setLinkCopied(false);
+    setLink({value:existingHref,label:existingLabel,range,position:positionAt(editor,range.from,true),mode:"edit"});
     setSelection(null);
   };
   const saveLink=()=>{
@@ -509,8 +545,19 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     const href=link.value.trim();
     if(href&&!/^(?:https?:|mailto:|attachment:)/i.test(href)){latest.current.services.report("Enter a valid web address.");return;}
     const chain=editor.chain().focus().setTextSelection(link.range);
-    if(href)chain.extendMarkRange("link").setLink({href}).run();
-    else chain.unsetLink().run();
+    if(!href){chain.unsetLink().run();setLink(null);return;}
+    const nextLabel=link.label.trim()||prettyLinkLabel(href);
+    const oldLabel=editor.state.doc.textBetween(link.range.from,link.range.to);
+    if(nextLabel&&nextLabel!==oldLabel){
+      chain.insertContent({type:"text",text:nextLabel,marks:[{type:"link",attrs:{href}}]}).run();
+    }else{
+      chain.extendMarkRange("link").setLink({href}).run();
+    }
+    setLink(null);
+  };
+  const unlinkActive=()=>{
+    if(!editor||!link)return;
+    editor.chain().focus().setTextSelection(link.range).extendMarkRange("link").unsetLink().run();
     setLink(null);
   };
 
@@ -568,9 +615,40 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         {label:"Link",icon:LinkSimple,active:editor.isActive("link"),run:beginLink},
       ].map(mark=><button key={mark.label} title={mark.label} aria-label={mark.label} aria-pressed={mark.active} className={mark.active?"mark-active":""} onClick={mark.run}><mark.icon size={19}/></button>)}
     </div>}
-    {editor&&link&&<form className="link-form" style={{left:link.position.left,top:link.position.top}} onSubmit={event=>{event.preventDefault();saveLink();}}>
-      <input autoFocus aria-label="Link address" placeholder="https://" value={link.value} onChange={event=>setLink({...link,value:event.target.value})}/>
-      <button type="submit">Apply</button><button type="button" aria-label="Close" onClick={()=>setLink(null)}><X size={16}/></button>
+    {editor&&link&&link.mode==="view"&&<div className="link-popover" role="dialog" aria-label="Link actions" style={{left:link.position.left,top:link.position.top}} onMouseDown={e=>e.stopPropagation()}>
+      <button type="button" className="link-popover-main" title={link.value} onClick={()=>{void latest.current.services.openLink(link.value,link.label);setLink(null);}}>
+        <span className="link-popover-site" data-link-site={detectLinkSite(link.value)}/>
+        <span className="link-popover-meta">
+          <strong>{link.label||prettyLinkLabel(link.value)}</strong>
+          <small>{linkSiteLabel(detectLinkSite(link.value))} · {shortHost(link.value)}</small>
+        </span>
+        <ArrowSquareOut size={15}/>
+      </button>
+      <div className="link-popover-actions">
+        <button type="button" title="Copy URL" aria-label="Copy URL" onClick={()=>{void navigator.clipboard.writeText(link.value).then(()=>{setLinkCopied(true);window.setTimeout(()=>setLinkCopied(false),1400);}).catch(latest.current.services.report);}}>
+          {linkCopied?<Check size={15}/>:<Copy size={15}/>}
+        </button>
+        <button type="button" title="Edit link & label" aria-label="Edit link" onClick={()=>setLink({...link,mode:"edit"})}>
+          <PencilSimple size={15}/>
+        </button>
+        <button type="button" title="Remove link" aria-label="Remove link" onClick={unlinkActive}>
+          <LinkBreak size={15}/>
+        </button>
+        <button type="button" title="Close" aria-label="Close" onClick={()=>setLink(null)}>
+          <X size={15}/>
+        </button>
+      </div>
+    </div>}
+    {editor&&link&&link.mode==="edit"&&<form className="link-form" style={{left:link.position.left,top:link.position.top}} onSubmit={event=>{event.preventDefault();saveLink();}}>
+      <div className="link-form-fields">
+        <input autoFocus aria-label="Link address" placeholder="https://" value={link.value} onChange={event=>setLink({...link,value:event.target.value})}/>
+        <input aria-label="Display text" placeholder="Display text (optional)" value={link.label} onChange={event=>setLink({...link,label:event.target.value})}/>
+      </div>
+      <div className="link-form-actions">
+        <button type="submit" className="link-form-apply">Apply</button>
+        {link.value&&<button type="button" title="Remove link" aria-label="Remove link" onClick={unlinkActive}><LinkBreak size={16}/></button>}
+        <button type="button" aria-label="Close" onClick={()=>setLink(null)}><X size={16}/></button>
+      </div>
     </form>}
   </div>;
 }

@@ -8,7 +8,7 @@ function previewLines(markdown:string):Line[] {
   let fenced=false;
   for(const source of markdown.slice(0,2400).split(/\r?\n/)){
     const line=source.trim();
-    if(!line||/^:::[\w-]*/.test(line)||/^[-*_]{3,}$/.test(line))continue;
+    if(!line||/^:::[\w-]*/.test(line)||/^<\/?aside\b[^>]*>$/i.test(line)||/^[-*_]{3,}$/.test(line))continue;
     if(/^(?:\u0060{3,}|~{3,})/.test(line)){fenced=!fenced;continue;}
     if(/^\|?\s*:?-{3,}/.test(line))continue;
     const task=/^[-*+]\s+\[([ xX])\]\s*(.*)$/.exec(line);
