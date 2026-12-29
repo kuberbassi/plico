@@ -27,7 +27,7 @@ const BACKUP_SCHEMA_VERSION: u32 = 1;
 const ACTIVE_TODO: &str = "json_extract(data,'$.kind')='todo' AND json_extract(data,'$.deleted')=0 AND json_extract(data,'$.archived')=0 AND json_extract(data,'$.completed')=0 AND json_extract(data,'$.reminderAt') IS NOT NULL";
 const TRASHED_NOTE: &str = "json_extract(data,'$.kind')='note' AND json_extract(data,'$.deleted')=0 AND json_extract(data,'$.trashedAt') IS NOT NULL";
 
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
     "title",
     "body",
     "folderId",
@@ -39,6 +39,7 @@ const FIELDS: [&str; 13] = [
     "repeatMinutes",
     "repeatUntil",
     "openedAt",
+    "createdAt",
     "deleted",
     "trashedAt",
 ];
@@ -410,6 +411,9 @@ impl Store {
         }
         if item.repeat_minutes.is_some_and(|n| n <= 0) {
             return Err("Repeat interval must be positive".into());
+        }
+        if item.created_at <= 0 {
+            return Err("Date must be valid".into());
         }
         if item == original {
             return Ok(item);

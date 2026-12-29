@@ -1133,7 +1133,18 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
         }
         if(item.kind!="folder"){
             Row(Modifier.padding(start=24.dp,end=24.dp,top=10.dp,bottom=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Text(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created)),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created)),
+                    style=MaterialTheme.typography.labelSmall,
+                    color=MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier=Modifier.clip(RoundedCornerShape(50)).clickable{
+                        val cal=Calendar.getInstance().apply{timeInMillis=item.created}
+                        DatePickerDialog(context,{_,y,m,d->
+                            cal.set(y,m,d)
+                            onPatch(obj("createdAt" to cal.timeInMillis))
+                        },cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH)).show()
+                    }.padding(horizontal=6.dp,vertical=3.dp),
+                )
                 Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant,RoundedCornerShape(2.dp)))
                 Text(if(busy)"Reformatting…" else "Saved locally",Modifier.weight(1f),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(item.reminder!=null)MotionIconButton(onClick=onReminder){PhIcon(R.drawable.ph_bell_fill,"Reminder scheduled")}

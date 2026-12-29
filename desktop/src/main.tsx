@@ -613,7 +613,26 @@ function App() {
                   {activeItem.kind !== "folder" && (
                     <>
                       <div className="document-meta">
-                        <span>{dateLabel(activeItem.createdAt)}</span>
+                        <label className="meta-date-picker" title="Change note date">
+                          <span>{dateLabel(activeItem.createdAt)}</span>
+                          <input
+                            type="date"
+                            aria-label="Change date"
+                            value={(() => {
+                              const d = new Date(activeItem.createdAt);
+                              return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                            })()}
+                            onChange={event => {
+                              const raw = event.target.value;
+                              if (!raw) return;
+                              const [y, m, d] = raw.split("-").map(Number);
+                              if (!y || !m || !d) return;
+                              const next = new Date(activeItem.createdAt);
+                              next.setFullYear(y, m - 1, d);
+                              update(activeItem.id, { createdAt: next.getTime() });
+                            }}
+                          />
+                        </label>
                         <span className="meta-dot" />
                         <span>Saved locally</span>
                         {activeItem.reminderAt && (
