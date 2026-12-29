@@ -208,11 +208,12 @@ export function App() {
                 </span>
                 <h3>Live Markdown, zero raw syntax</h3>
                 <p>
-                  No split preview panes needed. Type <code>###</code>, <code>**bold**</code>, <code>- [ ]</code>, or <code>/</code> for headings, checklists, toggles, callouts, quotes, code blocks, and tables. Works identically on desktop and Android keyboards.
+                  No split preview panes needed. Type <code>###</code>, <code>**bold**</code>, <code>- [ ]</code>, <code>==highlight==</code>, or <code>/</code> for headings, checklists, callouts, link embeds with offline previews, toggles, code blocks, and reorderable tables. Full parity on Windows and Android.
                 </p>
                 <div className="bento-pills">
                   <span>/heading</span>
-                  <span>/todo</span>
+                  <span>/link</span>
+                  <span>/embed</span>
                   <span>/callout</span>
                   <span>/toggle</span>
                   <span>/table</span>
@@ -258,14 +259,14 @@ export function App() {
                 <span className="bento-icon mint">
                   <CloudCheck size={22} weight="duotone" />
                 </span>
-                <h3>Private sync &amp; verified backups</h3>
+                <h3>Private sync, backups &amp; safe AI</h3>
                 <p>
-                  Connect your own Google Drive <code>appDataFolder</code> for two-way per-device sync with field-level merges and permanent tombstones, or export/import SHA-256 verified JSON backups anytime (secrets are never included).
+                  Connect your own Google Drive <code>appDataFolder</code> for two-way per-device sync (including optional Gemini API key sync), export compressed <code>.plico.gz</code> backups anytime (secrets excluded), or run zero-data-loss Gemini AI reformatting with automatic link/file/code preservation.
                 </p>
                 <div className="bento-meta">
-                  <span><Desktop size={15} /> Quiet tray lifecycle</span>
-                  <span><DeviceMobile size={15} /> 120Hz warm Compose editor</span>
-                  <span><ShieldCheck size={15} /> Ed25519 + SHA-256 updates</span>
+                  <span><Desktop size={15} /> Instant warm tray reopen</span>
+                  <span><DeviceMobile size={15} /> Full Android parity (120Hz)</span>
+                  <span><ShieldCheck size={15} /> Verified automatic updates</span>
                 </div>
               </motion.div>
             </div>
@@ -365,7 +366,7 @@ export function App() {
               </div>
 
               <p className="dl-note">
-                SHA-256 checksums and build attestations included. Windows may show SmartScreen (click <em>More info -&gt; Run anyway</em>).
+                Free and open source (AGPL-3.0). Windows may show SmartScreen on first run (click <em>More info -&gt; Run anyway</em>).
               </p>
 
               <div className="dl-links-row">

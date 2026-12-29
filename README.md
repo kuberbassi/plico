@@ -17,30 +17,32 @@
 
 ## Highlights
 
-- **Write freely** — Notion-style rich block editor (Tiptap 3) with live Markdown auto-formatting (`#`, `##`, `###`, checklists, bullets, quotes, code, `**bold**`, `*italic*`, `~~strike~~`), slash commands, callouts, toggles, tables, smart Markdown paste, and local attachments.
-- **Stay on top of things** — newest-first todos, quick deletion, custom reminders, and repeating tasks with native Android notifications and first-launch setup.
-- **Keep everything close** — nested folders with long-press quick actions, cycle/orphan protection, favourites, recent notes, archive, a 15-day note bin, and instant offline FTS5 search.
-- **Light footprint & fluid motion** — 120Hz Compose UI with warm reusable editor pooling, formatted transition previews, consistent rounded bottom sheets, light/dark/system themes, landscape support, and Windows tray lifecycle that frees WebView memory when closed.
-- **Private sync & verified backups** — optional two-way Google Drive (`drive.appdata`) sync using per-device files, field-level LWW stamps, permanent tombstones, and atomic SQLite merges—plus SHA-256 verified JSON export/import (API keys and OAuth tokens are never included) and an in-app database integrity check. Android excludes local databases, attachments, and prefs from cloud backup and device-to-device transfer (`data_extraction_rules.xml`).
-- **Verified updates** — built-in Windows (NSIS) and Android (`PackageInstaller`) updaters with Ed25519 manifest signatures and SHA-256 verification.
+- **Notion-style rich block editor (shared identically on Windows & Android)** — Tiptap 3 with live Markdown auto-formatting (`#`, `##`, `###`, checklists, bullets, quotes, code, `**bold**`, `*italic*`, `~~strike~~`, `==highlight==`), slash commands (`/link`, `/callout`, `/embed`, `/toggle`, `/table`, `/code`), `<aside>` callouts with style picker & `No icon` mode, multi-color text & theme-aware highlights, smart offline site badges (YouTube, GitHub, Notion, Google, Udemy, Reddit, X, Discord, Figma, Spotify) in links and note preview cards, `/embed` cards with offline cached thumbnails & YouTube click-to-play, pointer drag-and-drop block/checklist reordering with drag ghost feedback, table header toggle + TSV paste + row/column reorder, and local attachments.
+- **Zero-data-loss Gemini AI formatting (optional BYOK)** — `Reformat`, `Organise`, `Simplify & clarify`, `Generate snippet`, and offline `Tidy spacing` powered by a Rust integrity verifier (`core/src/ai_safety.rs`) with XML prompt-injection isolation, low temperature defaults, automatic restoration of dropped embeds/attachments/code blocks, catastrophic truncation blocking, word/link/file/embed/code counts, `Revised / Original` comparison, and `Insert below` vs `Replace`.
+- **Full Android ↔ Windows parity** — newest-first todos with `⋮⋮` drag reordering, Grid/List layout toggle, ascending/descending sorting (`Date created`, `Last edited`, `Title`), editable note creation dates with fast year picker (custom themed desktop calendar & Material 3 Android pickers), `Empty bin` action, custom themed dropdowns, and full mobile formatting/table toolbar with color/highlight trays.
+- **Calm, atmospheric design & instant responsiveness** — rich grainy cobalt/indigo gradients in both light and dark modes, 120Hz Compose UI with warm reusable editor pooling, formatted frame-0 transition previews with brand icons, context-aware Android status/navigation bars, and instant Windows tray reopen (keeps WebView2 warm in the background).
+- **Private sync & compressed backups** — optional two-way Google Drive (`drive.appdata`) sync using per-device files, field-level LWW stamps, permanent tombstones, atomic SQLite merges, and optional Gemini API key & model sync (strictly excluded from manual `.plico.gz` backups). Both Windows and Android share the RFC 8252 localhost loopback OAuth2 PKCE flow.
+- **Verified updates** — built-in Windows (NSIS) and Android (`PackageInstaller`) updaters with fail-closed Ed25519 manifest signatures and SHA-256 verification under the hood.
 
 ## Architecture
 
 ```mermaid
 flowchart TB
   subgraph Clients["Client Apps"]
-    WIN["Windows App\n(Tauri 2.13 + React 19 + Tiptap)"]
-    AND["Android App\n(Kotlin + Jetpack Compose + M3)"]
+    WIN["Windows App\n(Tauri 2.13 + React 19 + Tiptap 3)"]
+    AND["Android App\n(Kotlin + Jetpack Compose M3 + Shared Editor)"]
   end
 
   subgraph Core["Shared Native Core (Rust)"]
     CORE["plico-core\n(Domain, Merge, Reminders, Bin)"]
-    DB[("Local SQLite\n(Bundled, Offline-First)")]
+    AI["ai_safety.rs\n(Zero-Data-Loss AI Verifier)"]
+    DB[("Local SQLite\n(Bundled, FTS5, Offline-First)")]
     CORE --> DB
+    CORE --> AI
   end
 
   subgraph Optional["Optional Integrations"]
-    GDRIVE["Google Drive API\n(Hidden appDataFolder)"]
+    GDRIVE["Google Drive API\n(Hidden appDataFolder + PKCE)"]
     GEMINI["Gemini API\n(User BYOK Key)"]
   end
 
@@ -53,7 +55,7 @@ flowchart TB
   WIN -->|Tauri IPC| CORE
   AND -->|JNI Bridge| CORE
   CORE -.->|Optional 2-Way Sync| GDRIVE
-  CORE -.->|Optional Reformat| GEMINI
+  AI -.->|Optional Review & Format| GEMINI
   WIN --> UPD
   AND --> UPD
 ```
@@ -73,14 +75,14 @@ flowchart LR
 ## Project Layout
 
 ```text
-core/                 Shared Rust + SQLite core (plico-core, sync, SHA-256 gzip backups)
-src-tauri/            Windows Tauri 2.13 shell, tray lifecycle, updater, external URL guard
+core/                 Shared Rust + SQLite core (plico-core, ai_safety, sync, gzip backups)
+src-tauri/            Windows Tauri 2.13 shell, warm tray lifecycle, updater, external URL guard
 desktop/              React 19 + Tiptap 3 + live Markdown + Vite 7 frontend (shared with Android)
-android/              Kotlin + Jetpack Compose app, onboarding, JNI wrapper, sync & updater
+android/              Kotlin + Jetpack Compose app, onboarding, M3 pickers, JNI wrapper, sync & updater
 website/              Landing page (https://plico.kuberbassi.com), /privacy/, /terms/, SEO/LLM files
 scripts/release/      SemVer bump, multi-manifest stamper, Ed25519 checksum signer
 keys/                 Public Ed25519 verification key (private key stored outside git)
-.github/workflows/    CI (quality.yml) and automated release pipeline (release.yml)
+.github/workflows/    CI (quality.yml), website deploy (pages.yml), release pipeline (release.yml)
 docs/RELEASING.md     Release instructions, public fingerprints, and recovery commands
 SECURITY.md           Vulnerability reporting and release integrity policy
 ```
@@ -111,8 +113,8 @@ Pass `-Release` for a release-signed APK (requires `android/keystore.properties`
 ### Checks
 
 ```powershell
-cargo test -p plico-core --locked
-cargo test -p plico --bin plico
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
 npm.cmd --prefix desktop run build
 ```
 
@@ -121,20 +123,17 @@ npm.cmd --prefix desktop run build
 
 ### Connect Google Drive
 
-Local functionality works immediately offline. To enable cloud sync, create a Google Cloud project, enable the **Google Drive API**, configure the OAuth consent screen with scope `https://www.googleapis.com/auth/drive.appdata`, and register both clients in the same project:
+Local functionality works immediately offline. To enable cloud sync, create a Google Cloud project, enable the **Google Drive API**, configure the OAuth consent screen with scope `https://www.googleapis.com/auth/drive.appdata`, and configure a single Desktop OAuth client (`PLICO_GOOGLE_CLIENT_ID` and `PLICO_GOOGLE_CLIENT_SECRET`). Both Windows and Android use RFC 8252 localhost loopback OAuth2 PKCE (Chrome Custom Tabs on Android), so they share the exact same private `appDataFolder` without Play Services SHA-1 mismatches.
 
-- **Windows:** Desktop OAuth client (`PLICO_GOOGLE_CLIENT_ID` and `PLICO_GOOGLE_CLIENT_SECRET`).
-- **Android:** Android OAuth client with package `com.plico.app` and your signing certificate's SHA-1 fingerprint (see [docs/RELEASING.md](docs/RELEASING.md) for the release SHA-1, or run `./gradlew.bat :app:signingReport` inside `android/` for debug).
+Edits to independent fields merge automatically; concurrent edits to the same field resolve by the most recent revision. Deleted items stay as tombstones so offline devices cannot resurrect stale copies. Your optional Gemini API key and model sync across connected devices through this private Drive snapshot, while manual `.plico.gz` backups always exclude secrets.
 
-Edits to independent fields merge automatically; concurrent edits to the same field resolve by the most recent revision. Deleted items stay as tombstones so offline devices cannot resurrect stale copies.
-
-[Google Drive appDataFolder](https://developers.google.com/workspace/drive/api/guides/appdata) · [Desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Android authorization](https://developer.android.com/identity/authorization)
+[Google Drive appDataFolder](https://developers.google.com/workspace/drive/api/guides/appdata) · [OAuth 2.0 for Native Apps (RFC 8252)](https://developers.google.com/identity/protocols/oauth2/native-app)
 
 ### Reminders and Gemini
 
-- **Windows:** Runs its reminder scheduler in the system tray when the window closes; quit from the tray menu to exit completely.
+- **Windows:** Runs its reminder scheduler in the system tray with the WebView2 window kept warm for instant reopen; quit from the tray menu to exit completely.
 - **Android:** Uses native alarms and notifications (`POST_NOTIFICATIONS` and `SCHEDULE_EXACT_ALARM`).
-- **Gemini (optional):** Add your own API key in Settings for formatting, restructuring, and snippet generation. Local Markdown cleanup tools work fully offline.
+- **Gemini (optional):** Add your own API key in Settings for `Reformat`, `Organise`, `Simplify & clarify`, and `Generate snippet`. Every AI run goes through `core/src/ai_safety.rs` (zero-data-loss checks, automatic embed/attachment/code restoration, and `Revised / Original` review) before touching your note. Local `Tidy spacing` works completely offline.
 
 </details>
 
