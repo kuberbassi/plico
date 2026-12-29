@@ -46,8 +46,8 @@ gradle.taskGraph.whenReady {
     }
 }
 
-val appVersionName = providers.gradleProperty("appVersion").orElse("1.0.3").get()
-val appVersionCode = providers.gradleProperty("versionCode").orElse("1000003").get().toInt()
+val appVersionName = providers.gradleProperty("appVersion").orElse("1.0.4").get()
+val appVersionCode = providers.gradleProperty("versionCode").orElse("1000004").get().toInt()
 
 android {
     namespace = "com.plico.app"
