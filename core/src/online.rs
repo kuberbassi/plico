@@ -572,7 +572,7 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     let data = {
         let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
         store.purge_bin(crate::now())?;
-        serde_json::to_string(&store.snapshot()?)?
+        serde_json::to_string(&store.sync_snapshot()?)?
     };
     if data.len() > MAX_SYNC_BYTES {
         return Err("Local workspace snapshot exceeds 25 MB sync limit".into());

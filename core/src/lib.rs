@@ -154,11 +154,21 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedGemini {
+    pub key: String,
+    pub model: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub items: Vec<Item>,
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_gemini: Option<SyncedGemini>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -697,7 +707,37 @@ impl Store {
             schema_version: BACKUP_SCHEMA_VERSION,
             items,
             attachments,
+            sync_gemini: None,
         })
+    }
+
+    pub(crate) fn sync_snapshot(&self) -> Result<Snapshot> {
+        let mut snap = self.snapshot()?;
+        let key = self.setting("gemini_key")?.unwrap_or_default();
+        let model = self
+            .setting("gemini_model")?
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "gemini-3.1-flash-lite".into());
+        let ts = self
+            .setting("gemini_updated_at")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        // Existing pre-sync keys without a timestamp still propagate (ts=1) to devices without one.
+        let effective_ts = if ts > 0 {
+            ts
+        } else if !key.is_empty() {
+            1
+        } else {
+            0
+        };
+        if effective_ts > 0 {
+            snap.sync_gemini = Some(SyncedGemini {
+                key,
+                model,
+                updated_at: effective_ts,
+            });
+        }
+        Ok(snap)
     }
 
     fn repair_orphaned_folders(&mut self) -> Result<usize> {
@@ -858,6 +898,32 @@ impl Store {
             }
         }
         self.repair_orphaned_folders()?;
+        // Sync Gemini key & model only from Drive appDataFolder snapshots (never exported in .plico.gz backups).
+        if let Some(remote_g) = snapshot.sync_gemini {
+            let local_ts = self
+                .setting("gemini_updated_at")?
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let local_key = self.setting("gemini_key")?.unwrap_or_default();
+            let effective_local_ts = if local_ts > 0 {
+                local_ts
+            } else if !local_key.is_empty() {
+                1
+            } else {
+                0
+            };
+            let model_ok = remote_g
+                .model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+            if remote_g.updated_at > effective_local_ts {
+                self.set_setting("gemini_key", &remote_g.key)?;
+                if model_ok && !remote_g.model.is_empty() {
+                    self.set_setting("gemini_model", &remote_g.model)?;
+                }
+                self.set_setting("gemini_updated_at", &remote_g.updated_at.to_string())?;
+            }
+        }
         self.purge_bin(now())?;
         self.cleanup_purged_attachments()?;
         Ok((item_count, written_attachments))
@@ -968,6 +1034,7 @@ impl Store {
             schema_version: bundle.schema_version,
             items: bundle.items,
             attachments: bundle.attachments,
+            sync_gemini: None,
         })?;
         // Restore non-sensitive model preference if none is already configured.
         if let Some(ref model) = prefs.gemini_model {
@@ -1115,11 +1182,17 @@ impl Store {
                 "lastSync": self.setting("last_sync")?,
             })),
             "gemini_config" => {
+                let mut touched = false;
                 if let Some(key) = args["key"].as_str() {
                     self.set_setting("gemini_key", key)?;
+                    touched = true;
                 }
                 if let Some(model) = args["model"].as_str() {
                     self.set_setting("gemini_model", model)?;
+                    touched = true;
+                }
+                if touched {
+                    self.set_setting("gemini_updated_at", &now().to_string())?;
                 }
                 Ok(json!(true))
             }
@@ -1533,6 +1606,41 @@ mod tests {
         let mut future = b.snapshot().unwrap();
         future.schema_version = BACKUP_SCHEMA_VERSION + 1;
         assert!(a.merge(future).is_err());
+    }
+
+    #[test]
+    fn sync_snapshot_propagates_gemini_key_and_removal_while_backups_exclude_it() {
+        let dir = std::env::temp_dir().join(format!("plico-gemini-sync-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut a = Store::open(&dir.join("a")).unwrap();
+        let mut b = Store::open(&dir.join("b")).unwrap();
+        dispatch(
+            &dir.join("a"),
+            &json!({"op":"gemini_config","args":{"key":"AIzaTESTSYNC12345","model":"gemini-3.1-flash-lite"}}).to_string(),
+        );
+        // Refresh store handle reading latest SQLite state.
+        a = Store::open(&dir.join("a")).unwrap();
+        let sync_a = a.sync_snapshot().unwrap();
+        assert!(sync_a.sync_gemini.is_some());
+        b.merge(sync_a).unwrap();
+        assert_eq!(b.setting("gemini_key").unwrap().as_deref(), Some("AIzaTESTSYNC12345"));
+
+        // Manual backup must still strictly exclude gemini_key.
+        let backup_json = a.export_backup().unwrap();
+        assert!(!backup_json.contains("AIzaTESTSYNC12345"));
+
+        // Removing key on A propagates to B on next sync.
+        std::thread::sleep(Duration::from_millis(5));
+        dispatch(
+            &dir.join("a"),
+            &json!({"op":"gemini_config","args":{"key":""}}).to_string(),
+        );
+        a = Store::open(&dir.join("a")).unwrap();
+        b.merge(a.sync_snapshot().unwrap()).unwrap();
+        assert_eq!(b.setting("gemini_key").unwrap().as_deref(), Some(""));
+        drop(a);
+        drop(b);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

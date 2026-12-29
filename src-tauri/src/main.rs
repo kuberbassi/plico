@@ -157,7 +157,13 @@ async fn core_call(
     let op = request["op"].as_str().unwrap_or("").to_owned();
     let mutates_workspace = matches!(
         op.as_str(),
-        "create" | "patch" | "reorder_folders" | "attach" | "import_backup" | "empty_bin"
+        "create"
+            | "patch"
+            | "reorder_folders"
+            | "attach"
+            | "import_backup"
+            | "empty_bin"
+            | "gemini_config"
     );
     let affects_deadline = op == "sync"
         || op == "purge_bin"
