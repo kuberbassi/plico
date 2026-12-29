@@ -702,7 +702,7 @@ function App() {
                       </section>
                     </div>
                   ) : (
-                    <div className={"item-stack " + (visible.every(item => item.kind === "note") && view !== "todos" ? "notes-grid" : "")}>
+                    <div className={visible.length > 0 && visible.every(item => item.kind === "note") && view !== "todos" ? "notes-grid" : "item-stack"}>
                       {visible.map(renderItem)}
                       {visible.length === 0 && query && <p className="empty-copy">No matching items</p>}
                       {visible.length === 0 && view === "archive" && <p className="empty-copy">Your archive is empty</p>}

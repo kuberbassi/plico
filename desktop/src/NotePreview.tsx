@@ -1,5 +1,6 @@
 import {memo,type ReactNode} from "react";
 import {CheckSquare,Square,Quotes} from "@phosphor-icons/react";
+import {prettyLinkLabel} from "./smartLinks";
 
 type Line={kind:"heading"|"task"|"bullet"|"quote"|"code"|"text";text:string;checked?:boolean};
 
@@ -26,9 +27,17 @@ function previewLines(markdown:string):Line[] {
   return lines;
 }
 
+function cleanPreviewText(raw:string):string {
+  return raw
+    .replace(/&amp;/g,"&")
+    .replace(/\\([_*\[\]()~`#+\-])/g,"$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g,(_,label)=>label||"Image")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
+    .replace(/https?:\/\/[^\s)]+/g,url=>prettyLinkLabel(url));
+}
+
 function inline(text:string):ReactNode[] {
-  const stripped=text.replace(/!\[([^\]]*)\]\([^)]+\)/g,(_,label)=>label||"Image")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1");
+  const stripped=cleanPreviewText(text);
   const pattern=/(\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|==[^=]+==|\u0060[^\u0060]+\u0060|\*[^*]+\*|_[^_]+_)/g;
   return stripped.split(pattern).filter(Boolean).map((part,index)=>{
     if(/^(\*\*|__)/.test(part))return <b key={index}>{part.slice(2,-2)}</b>;
