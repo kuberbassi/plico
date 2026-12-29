@@ -1,0 +1,352 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  ArrowSquareOut,
+  Cloud,
+  DownloadSimple,
+  EnvelopeSimple,
+  GithubLogo,
+  Globe,
+  Monitor,
+  Moon,
+  ShieldCheck,
+  Sun,
+  TextAlignLeft,
+  UploadSimple,
+} from "@phosphor-icons/react";
+import { DesktopUpdateCard } from "./DesktopUpdateCard";
+import type { SettingsData, ThemeMode } from "./types";
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function SettingsDialog({
+  core,
+  settings,
+  themeMode,
+  setThemeMode,
+  sync,
+  refresh,
+  report,
+  syncing,
+}: {
+  core: <T>(op: string, args?: Record<string, unknown>) => Promise<T>;
+  settings: SettingsData | null;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+  sync: () => void;
+  refresh: () => Promise<void>;
+  report: (error: unknown) => void;
+  syncing: boolean;
+}) {
+  const [key, setKey] = useState("");
+  const [backupNotice, setBackupNotice] = useState("");
+  const [driveHint, setDriveHint] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const backupInput = useRef<HTMLInputElement>(null);
+
+  const [startup, setStartup] = useState(false);
+  const [startupReady, setStartupReady] = useState(false);
+
+  useEffect(() => {
+    invoke<boolean>("startup_enabled")
+      .then((value) => { setStartup(value); setStartupReady(true); })
+      .catch(report);
+  }, []);
+
+  const toggleStartup = async () => {
+    try { setStartup(await invoke<boolean>("set_startup", { enabled: !startup })); }
+    catch (error) { report(error); }
+  };
+
+  async function connect() {
+    try { const url = await core<string>("drive_connect"); await openUrl(url); }
+    catch (error) { report(error); }
+  }
+
+  async function exportBackup() {
+    setBackupBusy(true); setBackupNotice(""); setDriveHint(false);
+    try {
+      const res = await core<{ data: string; rawBytes: number; compressedBytes: number; savedPercent: number }>(
+        "export_backup_compressed",
+      );
+      const binary = Uint8Array.from(atob(res.data), (ch) => ch.charCodeAt(0));
+      const blob = new Blob([binary], { type: "application/gzip" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `plico-backup-${new Date().toISOString().slice(0, 10)}.plico.gz`;
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      setBackupNotice(
+        `Exported ${formatBytes(res.compressedBytes)} (${res.savedPercent}% smaller than ${formatBytes(res.rawBytes)}). SHA-256 verified, secrets excluded.`,
+      );
+    } catch (error) {
+      report(error);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function importBackup(file: File) {
+    setBackupBusy(true); setBackupNotice(""); setDriveHint(false);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+      let payload: string;
+      if (isGzip) {
+        let bin = "";
+        for (let i = 0; i < buf.length; i += 8192) bin += String.fromCharCode(...buf.subarray(i, i + 8192));
+        payload = btoa(bin);
+      } else {
+        payload = new TextDecoder("utf-8").decode(buf);
+      }
+      const res = await core<{
+        importedItems: number;
+        importedAttachments: number;
+        driveWasConnected?: boolean;
+        compressed?: boolean;
+      }>("import_backup", { data: payload });
+      await refresh();
+      setBackupNotice(
+        `Merged ${res.importedItems} item${res.importedItems === 1 ? "" : "s"} and ${res.importedAttachments} attachment${res.importedAttachments === 1 ? "" : "s"}${res.compressed ? " (compressed)" : ""}.`,
+      );
+      if (res.driveWasConnected && !settings?.driveConnected) setDriveHint(true);
+    } catch (error) {
+      report(error);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function checkDatabase() {
+    setBackupBusy(true); setBackupNotice("");
+    try {
+      const res = await core<{ ok: boolean; items: number; trashed: number; tombstones: number; attachments: number }>(
+        "integrity_check",
+      );
+      setBackupNotice(
+        res.ok
+          ? `Healthy · ${res.items} active, ${res.trashed} in bin, ${res.tombstones} tombstones, ${res.attachments} files.`
+          : "Integrity check reported an issue.",
+      );
+    } catch (error) {
+      report(error);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <h2>Settings</h2>
+      <div className="settings-grid">
+        <div className="settings-section">
+          <div className="setting-section-title">
+            <span className="settings-icon">
+              {themeMode === "dark" ? <Moon size={20} /> : themeMode === "light" ? <Sun size={20} /> : <Monitor size={20} />}
+            </span>
+            <div>
+              <h3>Appearance</h3>
+              <p>Choose light, dark, or match Windows</p>
+            </div>
+          </div>
+          <div className="theme-segmented" role="group" aria-label="Appearance">
+            <button type="button" aria-pressed={themeMode === "light"} onClick={() => setThemeMode("light")}>
+              <Sun size={16} />Light
+            </button>
+            <button type="button" aria-pressed={themeMode === "dark"} onClick={() => setThemeMode("dark")}>
+              <Moon size={16} />Dark
+            </button>
+            <button type="button" aria-pressed={themeMode === "system"} onClick={() => setThemeMode("system")}>
+              <Monitor size={16} />System
+            </button>
+          </div>
+        </div>
+
+        <div className="settings-section settings-account">
+          <div className="setting-section-title">
+            <span className="settings-icon"><Cloud size={21} /></span>
+            <div>
+              <h3>Google Drive</h3>
+              <p>{settings?.driveConnected ? "Workspace sync connected" : "Sync notes and todos across your devices"}</p>
+            </div>
+          </div>
+          {settings?.driveConnected ? (
+            <div className="setting-actions">
+              <button className="text-button" onClick={() => core("drive_disconnect").then(refresh).catch(report)}>
+                Disconnect
+              </button>
+              <button className="tonal" onClick={sync} disabled={syncing}>
+                {syncing ? "Syncing..." : "Sync now"}
+              </button>
+            </div>
+          ) : (
+            <button className="tonal connect-drive" disabled={!settings?.driveOAuthConfigured} onClick={connect}>
+              Connect Google Drive <ArrowSquareOut size={16} />
+            </button>
+          )}
+          {!settings?.driveConnected && !settings?.driveOAuthConfigured && (
+            <p className="setting-hint">Drive sign-in is available in configured builds.</p>
+          )}
+        </div>
+
+        <div className="settings-section">
+          <div className="setting-section-title">
+            <span className="settings-icon"><TextAlignLeft size={21} /></span>
+            <div>
+              <h3>Gemini</h3>
+              <p>Optional text reformatting and organisation</p>
+            </div>
+          </div>
+          <label>
+            API key
+            <input
+              type="password"
+              autoComplete="off"
+              value={key}
+              placeholder={settings?.geminiConfigured ? "API key saved" : "Enter Gemini API key"}
+              onChange={(event) => setKey(event.target.value)}
+            />
+          </label>
+          <div className="setting-actions">
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => invoke("open_external_url", { url: "https://aistudio.google.com/apikey" }).catch(report)}
+            >
+              Get API key <ArrowSquareOut size={14} />
+            </button>
+            {settings?.geminiConfigured && (
+              <button className="text-button" onClick={() => core("gemini_config", { key: "" }).then(refresh).catch(report)}>
+                Remove
+              </button>
+            )}
+            <button
+              className="primary"
+              disabled={!key.trim()}
+              onClick={() => core("gemini_config", { key: key.trim() }).then(() => { setKey(""); return refresh(); }).catch(report)}
+            >
+              Save key
+            </button>
+          </div>
+        </div>
+
+        <div className="settings-section">
+          <div className="setting-section-title">
+            <span className="settings-icon"><ShieldCheck size={20} /></span>
+            <div>
+              <h3>Backup &amp; storage</h3>
+              <p>Gzip-compressed, SHA-256 verified backups. Secrets are excluded.</p>
+            </div>
+          </div>
+          <div className="setting-actions">
+            <button type="button" className="tonal" disabled={backupBusy} onClick={exportBackup}>
+              <DownloadSimple size={16} />Export
+            </button>
+            <button type="button" className="tonal" disabled={backupBusy} onClick={() => backupInput.current?.click()}>
+              <UploadSimple size={16} />Import
+            </button>
+            <button type="button" className="text-button" disabled={backupBusy} onClick={checkDatabase}>
+              Check DB
+            </button>
+          </div>
+          <input
+            ref={backupInput}
+            type="file"
+            hidden
+            accept=".gz,.plico,.json,application/gzip,application/json"
+            onChange={(event) => {
+              const f = event.target.files?.[0];
+              if (f) void importBackup(f);
+              event.target.value = "";
+            }}
+          />
+          {backupNotice && <p className="setting-hint">{backupNotice}</p>}
+          {driveHint && !settings?.driveConnected && (
+            <button
+              type="button"
+              className="tonal connect-drive"
+              style={{ marginTop: 10 }}
+              disabled={!settings?.driveOAuthConfigured}
+              onClick={connect}
+            >
+              Reconnect Google Drive <ArrowSquareOut size={16} />
+            </button>
+          )}
+        </div>
+
+        <div className="settings-section">
+          <div className="setting-section-title">
+            <span className="settings-icon"><Monitor size={21} /></span>
+            <div>
+              <h3>Windows</h3>
+              <p>Keep Plico close</p>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div>
+              <strong>Launch at sign-in</strong>
+              <p>Start quietly in the system tray</p>
+            </div>
+            <button
+              type="button"
+              className="toggle-switch"
+              role="switch"
+              aria-label="Launch at sign-in"
+              aria-checked={startup}
+              disabled={!startupReady}
+              onClick={toggleStartup}
+            >
+              <span />
+            </button>
+          </div>
+        </div>
+
+        <DesktopUpdateCard />
+      </div>
+
+      <div className="settings-credits">
+        <button
+          type="button"
+          className="credits-author"
+          onClick={() => invoke("open_external_url", { url: "https://kuberbassi.com" }).catch(report)}
+        >
+          © Kuber Bassi
+        </button>
+        <div className="credits-links">
+          <button
+            type="button"
+            className="credits-icon"
+            title="Plico website"
+            aria-label="Plico website"
+            onClick={() => invoke("open_external_url", { url: "https://plico.kuberbassi.com" }).catch(report)}
+          >
+            <Globe size={16} />
+          </button>
+          <button
+            type="button"
+            className="credits-icon"
+            title="GitHub repository"
+            aria-label="GitHub repository"
+            onClick={() => invoke("open_external_url", { url: "https://github.com/kuberbassi/plico" }).catch(report)}
+          >
+            <GithubLogo size={16} />
+          </button>
+          <button
+            type="button"
+            className="credits-icon"
+            title="Email Kuber Bassi"
+            aria-label="Email Kuber Bassi"
+            onClick={() => invoke("open_external_url", { url: "mailto:me@kuberbassi.com" }).catch(report)}
+          >
+            <EnvelopeSimple size={16} />
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}

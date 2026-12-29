@@ -497,11 +497,25 @@ impl Store {
         Ok(items)
     }
 
+    fn tombstone_trashed_note(&mut self, mut item: Item) -> Result<()> {
+        let previous = item.clone();
+        item.deleted = true;
+        Self::clear_deleted_note(&mut item);
+        item.touch(
+            &previous,
+            [
+                "deleted".into(),
+                "title".into(),
+                "body".into(),
+                "trashedAt".into(),
+            ],
+        );
+        self.put(&item)
+    }
+
     pub(crate) fn purge_bin(&mut self, timestamp: i64) -> Result<bool> {
         let mut purged = false;
-        for mut item in
-            self.scheduled_items(TRASHED_NOTE, "trashedAt", timestamp - BIN_RETENTION_MS)?
-        {
+        for item in self.scheduled_items(TRASHED_NOTE, "trashedAt", timestamp - BIN_RETENTION_MS)? {
             if item.kind != "note"
                 || item.deleted
                 || !item
@@ -510,25 +524,28 @@ impl Store {
             {
                 continue;
             }
-            let previous = item.clone();
-            item.deleted = true;
-            Self::clear_deleted_note(&mut item);
-            item.touch(
-                &previous,
-                [
-                    "deleted".into(),
-                    "title".into(),
-                    "body".into(),
-                    "trashedAt".into(),
-                ],
-            );
-            self.put(&item)?;
+            self.tombstone_trashed_note(item)?;
             purged = true;
         }
         if purged {
             self.cleanup_purged_attachments()?;
         }
         Ok(purged)
+    }
+
+    pub(crate) fn empty_bin(&mut self) -> Result<usize> {
+        let mut deleted = 0usize;
+        for item in self.items()? {
+            if item.kind != "note" || item.deleted || item.trashed_at.is_none() {
+                continue;
+            }
+            self.tombstone_trashed_note(item)?;
+            deleted += 1;
+        }
+        if deleted > 0 {
+            self.cleanup_purged_attachments()?;
+        }
+        Ok(deleted)
     }
 
     fn reorder_folders(&mut self, args: &Value) -> Result<Vec<Item>> {
@@ -1064,6 +1081,7 @@ impl Store {
                 .filter(|x| !x.deleted)
                 .collect::<Vec<_>>())),
             "purge_bin" => Ok(json!(true)),
+            "empty_bin" => Ok(json!({ "deleted": self.empty_bin()? })),
             "create" => Ok(json!(self.create(args)?)),
             "patch" => Ok(json!(self.patch(args)?)),
             "reorder_folders" => Ok(json!(self.reorder_folders(args)?)),
@@ -1572,5 +1590,31 @@ mod tests {
         // Corrupt gzip/non-JSON must fail closed.
         assert!(dst.import_backup(&STANDARD.encode(b"not-gzip-data")).is_err());
         assert!(dst.import_backup(&STANDARD.encode([0x1f, 0x8b, 0x00, 0x00])).is_err());
+    }
+
+    #[test]
+    fn empty_bin_permanently_deletes_only_trashed_notes() {
+        let dir = TestData::new();
+        let mut store = dir.open();
+        let keep = store.create(&json!({"kind":"note","title":"Keep me"})).unwrap();
+        let bin1 = store.create(&json!({"kind":"note","title":"Old draft"})).unwrap();
+        let bin2 = store.create(&json!({"kind":"note","title":"Scratch"})).unwrap();
+        let todo = store.create(&json!({"kind":"todo","title":"Active task"})).unwrap();
+
+        let ts = now();
+        store.patch(&json!({"id":bin1.id,"patch":{"trashedAt":ts}})).unwrap();
+        store.patch(&json!({"id":bin2.id,"patch":{"trashedAt":ts}})).unwrap();
+
+        let result = store.call(json!({"op":"empty_bin"})).unwrap();
+        assert_eq!(result["deleted"], json!(2));
+
+        let remaining: Vec<Item> = store.items().unwrap().into_iter().filter(|i| !i.deleted).collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|i| i.id == keep.id));
+        assert!(remaining.iter().any(|i| i.id == todo.id));
+
+        // Second call is idempotent.
+        let second = store.call(json!({"op":"empty_bin"})).unwrap();
+        assert_eq!(second["deleted"], json!(0));
     }
 }

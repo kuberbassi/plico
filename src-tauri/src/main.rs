@@ -10,7 +10,7 @@ use std::{
         mpsc::{self, SyncSender},
         Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -25,10 +25,65 @@ struct WindowGeometry {
     maximized: bool,
 }
 
+const SYNC_DEBOUNCE: Duration = Duration::from_secs(12);
+const SYNC_MAX_WAIT: Duration = Duration::from_secs(60);
+const SYNC_POLL_CONNECTED: Duration = Duration::from_secs(120);
+const SYNC_POLL_OFFLINE: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct SyncSchedule {
+    dirty_since: Option<Instant>,
+    last_edit: Option<Instant>,
+    force_now: bool,
+}
+
+impl SyncSchedule {
+    fn mark_dirty(&mut self, now: Instant) {
+        if self.dirty_since.is_none() {
+            self.dirty_since = Some(now);
+        }
+        self.last_edit = Some(now);
+    }
+
+    fn request_immediate(&mut self) {
+        self.force_now = true;
+    }
+
+    /// Returns `None` when a sync should run right now, or `Some(wait)` for how long to sleep.
+    fn next_wait(&mut self, connected: bool, now: Instant) -> Option<Duration> {
+        if !connected {
+            self.dirty_since = None;
+            self.last_edit = None;
+            self.force_now = false;
+            return Some(SYNC_POLL_OFFLINE);
+        }
+        if self.force_now {
+            self.force_now = false;
+            self.dirty_since = None;
+            self.last_edit = None;
+            return None;
+        }
+        if let (Some(first), Some(last)) = (self.dirty_since, self.last_edit) {
+            let quiet_elapsed = now.saturating_duration_since(last);
+            let total_elapsed = now.saturating_duration_since(first);
+            if quiet_elapsed >= SYNC_DEBOUNCE || total_elapsed >= SYNC_MAX_WAIT {
+                self.dirty_since = None;
+                self.last_edit = None;
+                return None;
+            }
+            let wait_quiet = SYNC_DEBOUNCE.saturating_sub(quiet_elapsed);
+            let wait_max = SYNC_MAX_WAIT.saturating_sub(total_elapsed);
+            return Some(wait_quiet.min(wait_max));
+        }
+        Some(SYNC_POLL_CONNECTED)
+    }
+}
+
 struct AppState {
     root: PathBuf,
     reminder_wake: SyncSender<()>,
     sync_wake: SyncSender<()>,
+    sync_schedule: Mutex<SyncSchedule>,
     drive_connected: AtomicBool,
     generation: AtomicU64,
     window_gate: Mutex<()>,
@@ -100,8 +155,13 @@ async fn core_call(
 ) -> Result<Value, String> {
     let root = state.root.clone();
     let op = request["op"].as_str().unwrap_or("").to_owned();
+    let mutates_workspace = matches!(
+        op.as_str(),
+        "create" | "patch" | "reorder_folders" | "attach" | "import_backup" | "empty_bin"
+    );
     let affects_deadline = op == "sync"
         || op == "purge_bin"
+        || op == "empty_bin"
         || (op == "patch"
             && [
                 "reminderAt",
@@ -145,6 +205,15 @@ async fn core_call(
             op.as_str(),
             "drive_connect" | "drive_config" | "drive_disconnect" | "drive_exchange"
         ) {
+            if let Ok(mut sched) = state.sync_schedule.lock() {
+                sched.request_immediate();
+            }
+            let _ = state.sync_wake.try_send(());
+        } else if mutates_workspace && state.drive_connected.load(Ordering::Relaxed) {
+            // Smart trailing debounce: batch rapid edits, sync once after quiet period.
+            if let Ok(mut sched) = state.sync_schedule.lock() {
+                sched.mark_dirty(Instant::now());
+            }
             let _ = state.sync_wake.try_send(());
         }
     }
@@ -494,6 +563,7 @@ fn main() {
                 root: root.clone(),
                 reminder_wake: reminder_wake.clone(),
                 sync_wake,
+                sync_schedule: Mutex::new(SyncSchedule::default()),
                 drive_connected: AtomicBool::new(initial_connected),
                 generation: AtomicU64::new(0),
                 window_gate: Mutex::new(()),
@@ -549,6 +619,9 @@ fn main() {
                     "sync_now" => {
                         if let Some(state) = app.try_state::<AppState>() {
                             if state.drive_connected.load(Ordering::Relaxed) {
+                                if let Ok(mut sched) = state.sync_schedule.lock() {
+                                    sched.request_immediate();
+                                }
                                 let _ = state.sync_wake.try_send(());
                                 #[cfg(windows)]
                                 let _ = toast_message("Plico", "Syncing with Google Drive...");
@@ -634,27 +707,56 @@ fn main() {
             let handle = app.handle().clone();
             let sync_handle = handle.clone();
             let sync_root = root.clone();
-            std::thread::spawn(move || loop {
-                let settings = dispatch(&sync_root, json!({"op":"settings"}));
-                let connected = settings["value"]["driveConnected"] == true;
-                let state = sync_handle.state::<AppState>();
-                if state.drive_connected.swap(connected, Ordering::Relaxed) != connected {
-                    update_tray_sync_state(&sync_handle, connected);
-                }
-                if connected {
-                    let response = dispatch(&sync_root, json!({"op":"sync"}));
-                    if response["ok"] == true {
-                        let _ = reminder_wake.try_send(());
-                        let _ = sync_handle.emit("workspace-changed", ());
+            std::thread::spawn(move || {
+                // Initial remote pull on startup if Drive is already connected.
+                let mut first_pass = true;
+                loop {
+                    let settings = dispatch(&sync_root, json!({"op":"settings"}));
+                    let connected = settings["value"]["driveConnected"] == true;
+                    let state = sync_handle.state::<AppState>();
+                    if state.drive_connected.swap(connected, Ordering::Relaxed) != connected {
+                        update_tray_sync_state(&sync_handle, connected);
                     }
-                }
-                // Offline workspaces do not poll every few seconds. Configuration changes wake this thread.
-                let timeout = Duration::from_secs(if connected { 120 } else { 300 });
-                if matches!(
-                    sync_receiver.recv_timeout(timeout),
-                    Err(mpsc::RecvTimeoutError::Disconnected)
-                ) {
-                    break;
+                    let wait = if first_pass {
+                        first_pass = false;
+                        if connected {
+                            None
+                        } else {
+                            Some(SYNC_POLL_OFFLINE)
+                        }
+                    } else if let Ok(mut sched) = state.sync_schedule.lock() {
+                        sched.next_wait(connected, Instant::now())
+                    } else {
+                        Some(if connected {
+                            SYNC_POLL_CONNECTED
+                        } else {
+                            SYNC_POLL_OFFLINE
+                        })
+                    };
+                    if let Some(timeout) = wait {
+                        match sync_receiver.recv_timeout(timeout) {
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Ok(()) => continue,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                // Timer elapsed — fall through and sync if connected & due.
+                                if !connected {
+                                    continue;
+                                }
+                                if let Ok(mut sched) = state.sync_schedule.lock() {
+                                    sched.dirty_since = None;
+                                    sched.last_edit = None;
+                                    sched.force_now = false;
+                                }
+                            }
+                        }
+                    }
+                    if connected {
+                        let response = dispatch(&sync_root, json!({"op":"sync"}));
+                        if response["ok"] == true {
+                            let _ = reminder_wake.try_send(());
+                            let _ = sync_handle.emit("workspace-changed", ());
+                        }
+                    }
                 }
             });
             std::thread::spawn(move || {
@@ -740,4 +842,49 @@ fn main() {
             api.prevent_exit();
         }
     });
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn sync_schedule_debounces_rapid_edits_and_caps_total_wait() {
+        let mut sched = SyncSchedule::default();
+        let t0 = Instant::now();
+
+        // Idle connected polls at 120s.
+        assert_eq!(sched.next_wait(true, t0), Some(SYNC_POLL_CONNECTED));
+
+        // First edit schedules ~12s quiet debounce.
+        sched.mark_dirty(t0);
+        assert_eq!(sched.next_wait(true, t0), Some(SYNC_DEBOUNCE));
+
+        // Edit 5s later resets quiet timer to 12s from last edit.
+        let t5 = t0 + Duration::from_secs(5);
+        sched.mark_dirty(t5);
+        assert_eq!(sched.next_wait(true, t5), Some(SYNC_DEBOUNCE));
+
+        // Quiet for 12s triggers immediate sync (None) and clears dirty state.
+        let t17 = t5 + SYNC_DEBOUNCE;
+        assert_eq!(sched.next_wait(true, t17), None);
+        assert_eq!(sched.next_wait(true, t17), Some(SYNC_POLL_CONNECTED));
+
+        // Continuous edits still flush at SYNC_MAX_WAIT.
+        sched.mark_dirty(t17);
+        let t_late = t17 + Duration::from_secs(55);
+        sched.mark_dirty(t_late);
+        assert_eq!(sched.next_wait(true, t_late), Some(Duration::from_secs(5)));
+        assert_eq!(sched.next_wait(true, t17 + SYNC_MAX_WAIT), None);
+    }
+
+    #[test]
+    fn sync_schedule_honors_manual_force_and_offline_mode() {
+        let mut sched = SyncSchedule::default();
+        let t0 = Instant::now();
+        sched.mark_dirty(t0);
+        sched.request_immediate();
+        assert_eq!(sched.next_wait(true, t0), None);
+        assert_eq!(sched.next_wait(false, t0), Some(SYNC_POLL_OFFLINE));
+    }
 }
