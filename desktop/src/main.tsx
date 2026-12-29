@@ -25,10 +25,26 @@ import "./layout.css";
 import "./components.css";
 import "./editor.css";
 
+type AiReviewReport = {
+  markdown: string;
+  mode: string;
+  originalWords: number;
+  revisedWords: number;
+  preservedAttachments: number;
+  totalAttachments: number;
+  preservedEmbeds: number;
+  totalEmbeds: number;
+  preservedUrls: number;
+  totalUrls: number;
+  preservedCodeBlocks: number;
+  totalCodeBlocks: number;
+  autoRestored: number;
+  warnings: string[];
+};
 type ModalState =
   | { kind: "settings" | "folder" | "empty_bin" }
   | { kind: "reminder" | "move" | "delete" | "rename"; id: string }
-  | { kind: "revision"; id: string; original: string; proposed: string };
+  | { kind: "revision"; id: string; original: string; proposed: string; report?: AiReviewReport; tab?: "revised" | "original" };
 type MenuState = { kind: "add" | "item" | "ai"; id?: string; anchor: PopupAnchor };
 
 async function core<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -380,10 +396,11 @@ function App() {
   const reformat = async (item: Item, mode: string) => {
     setMenu(null);
     if (!settings?.geminiConfigured) { setModal({ kind: "settings" }); return; }
+    if (!item.body.trim()) { report("Write some note content before running AI formatting."); return; }
     setAiBusy(item.id);
     try {
-      const proposed = await core<string>("gemini", { text: item.body, mode });
-      setModal({ kind: "revision", id: item.id, original: item.body, proposed });
+      const result = await core<AiReviewReport>("gemini_review", { text: item.body, mode });
+      setModal({ kind: "revision", id: item.id, original: item.body, proposed: result.markdown, report: result, tab: "revised" });
     } catch (error) { report(error); } finally { setAiBusy(null); }
   };
   const tidy = async (item: Item) => {
@@ -888,7 +905,8 @@ function App() {
                 <>
                   <button onClick={() => reformat(menuItem, "format")}><TextAlignLeft size={18} />Reformat text</button>
                   <button onClick={() => reformat(menuItem, "restructure")}><ListChecks size={18} />Organise text</button>
-                  <button onClick={() => reformat(menuItem, "snippet")}><TextAa size={18} />Generate snippet</button>
+                  <button onClick={() => reformat(menuItem, "simplify")}><TextAa size={18} />Simplify &amp; clarify</button>
+                  <button onClick={() => reformat(menuItem, "snippet")}><FileText size={18} />Generate snippet</button>
                   <button onClick={() => tidy(menuItem)}><TextAlignLeft size={18} />Tidy spacing (offline)</button>
                 </>
               )}
@@ -971,30 +989,70 @@ function App() {
                     </div>
                   </>
                 )}
-                {modal.kind === "revision" && modalItem && (
-                  <>
-                    <h2>Review reformatting</h2>
-                    <p>Review the revised text before applying it.</p>
-                    <div className="revision-preview">
-                      <Suspense fallback={<div className="editor-loading" />}>
-                        <RichEditor value={modal.proposed} onChange={proposed => setModal({ ...modal, proposed })} services={services} />
-                      </Suspense>
-                    </div>
-                    <div className="modal-buttons">
-                      <button className="tonal" onClick={() => setModal(null)}>Discard</button>
-                      <button
-                        className="primary"
-                        onClick={() => {
-                          if (modal.original !== modalItem.body && !window.confirm("The note changed while reformatting. Replace its current content?")) return;
-                          update(modal.id, { body: modal.proposed });
-                          setModal(null);
-                        }}
-                      >
-                        Apply revision
-                      </button>
-                    </div>
-                  </>
-                )}
+                {modal.kind === "revision" && modalItem && (() => {
+                  const r = modal.report;
+                  const tab = modal.tab ?? "revised";
+                  const hasWarnings = !!r && r.warnings.length > 0;
+                  return (
+                    <>
+                      <h2>{r?.mode === "snippet" ? "Review snippet" : "Review revision"}</h2>
+                      {r && (
+                        <div className="revision-meta">
+                          <span className={`revision-badge ${hasWarnings ? "warn" : "ok"}`}>
+                            {hasWarnings ? "Review warnings" : "All data preserved"}
+                          </span>
+                          <span className="revision-stat">{r.originalWords} → {r.revisedWords} words</span>
+                          {r.totalUrls > 0 && <span className="revision-stat">{r.preservedUrls}/{r.totalUrls} links</span>}
+                          {r.totalAttachments > 0 && <span className="revision-stat">{r.preservedAttachments}/{r.totalAttachments} files</span>}
+                          {r.totalEmbeds > 0 && <span className="revision-stat">{r.preservedEmbeds}/{r.totalEmbeds} embeds</span>}
+                          {r.totalCodeBlocks > 0 && <span className="revision-stat">{r.preservedCodeBlocks}/{r.totalCodeBlocks} code</span>}
+                        </div>
+                      )}
+                      {hasWarnings && (
+                        <ul className="revision-warnings">
+                          {r.warnings.map((w, i) => <li key={i}>{w}</li>)}
+                        </ul>
+                      )}
+                      <div className="revision-tabs" role="tablist" aria-label="Compare note">
+                        <button type="button" role="tab" aria-selected={tab === "revised"} className={tab === "revised" ? "active" : ""} onClick={() => setModal({ ...modal, tab: "revised" })}>Revised</button>
+                        <button type="button" role="tab" aria-selected={tab === "original"} className={tab === "original" ? "active" : ""} onClick={() => setModal({ ...modal, tab: "original" })}>Original</button>
+                      </div>
+                      <div className="revision-preview">
+                        {tab === "revised" ? (
+                          <Suspense fallback={<div className="editor-loading" />}>
+                            <RichEditor key={`rev-${modal.id}`} value={modal.proposed} onChange={proposed => setModal({ ...modal, proposed })} services={services} />
+                          </Suspense>
+                        ) : (
+                          <pre className="revision-original">{modal.original}</pre>
+                        )}
+                      </div>
+                      <div className="modal-buttons">
+                        <button className="tonal" onClick={() => setModal(null)}>Discard</button>
+                        <button
+                          className="tonal"
+                          onClick={() => {
+                            if (modal.original !== modalItem.body && !window.confirm("The note changed while reformatting. Append below its current content?")) return;
+                            const joined = `${modalItem.body.trimEnd()}\n\n---\n\n${modal.proposed.trimStart()}`;
+                            update(modal.id, { body: joined });
+                            setModal(null);
+                          }}
+                        >
+                          Insert below
+                        </button>
+                        <button
+                          className="primary"
+                          onClick={() => {
+                            if (modal.original !== modalItem.body && !window.confirm("The note changed while reformatting. Replace its current content?")) return;
+                            update(modal.id, { body: modal.proposed });
+                            setModal(null);
+                          }}
+                        >
+                          Replace note
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}

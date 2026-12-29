@@ -1,4 +1,4 @@
-use super::{constant_time_eq, now, require, Result, Snapshot, Store, WRITES};
+use super::{ai_safety, constant_time_eq, now, require, Result, Snapshot, Store, WRITES};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -47,7 +47,7 @@ fn validate_drive_file_id(file_id: &str) -> Result<&str> {
 fn client() -> Result<Client> {
     Ok(Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(45))
+        .timeout(Duration::from_secs(60))
         .build()?)
 }
 
@@ -312,7 +312,7 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     }
 }
 
-pub fn gemini(store: &Store, args: &Value) -> Result<Value> {
+fn run_gemini_checked(store: &Store, args: &Value) -> Result<ai_safety::AiReviewResult> {
     let key = store
         .setting("gemini_key")?
         .filter(|s| !s.is_empty())
@@ -326,29 +326,58 @@ pub fn gemini(store: &Store, args: &Value) -> Result<Value> {
     {
         return Err("Invalid Gemini model".into());
     }
-    let instruction = match args["mode"].as_str().unwrap_or("format") {
-        "snippet" => "Create a concise Markdown snippet from the supplied request.",
-        "restructure" => "Organize this note into clear sections and lists, preserving the facts and meaning.",
-        _ => "Improve the Markdown formatting and spacing of this note, preserving its wording and meaning.",
-    };
-    let response: Value = client()?.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
+    let original = require(args, "text")?;
+    ai_safety::validate_input(&original)?;
+    let mode = ai_safety::AiMode::parse(args["mode"].as_str().unwrap_or("format"));
+    let body = ai_safety::build_request_body(mode, &original);
+
+    let resp = client()?
+        .post(format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        ))
         .header("x-goog-api-key", key)
-        .json(&json!({"systemInstruction":{"parts":[{"text":format!("{instruction} Return only the Markdown text.")}]},
-            "contents":[{"parts":[{"text":require(args,"text")?}]}]}))
-        .send()?.error_for_status()?.json()?;
-    let parts = response["candidates"][0]["content"]["parts"]
+        .json(&body)
+        .send()
+        .map_err(|e| {
+            if e.is_timeout() {
+                "Gemini took too long to respond. Your note was left untouched.".to_owned()
+            } else {
+                "Couldn't reach Gemini. Check your connection and try again.".to_owned()
+            }
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ai_safety::map_http_error(status.as_u16()).into());
+    }
+    let response: Value = resp.json()?;
+    let candidate = response["candidates"]
         .as_array()
-        .ok_or("Gemini returned no text")?;
+        .and_then(|c| c.first())
+        .ok_or("Gemini returned no text. Your note was left untouched.")?;
+    ai_safety::check_finish_reason(candidate)?;
+    let parts = candidate["content"]["parts"]
+        .as_array()
+        .ok_or("Gemini returned no text. Your note was left untouched.")?;
     let text = parts
         .iter()
         .filter(|p| p["thought"] != true)
         .filter_map(|p| p["text"].as_str())
         .collect::<Vec<_>>()
         .join("");
-    if text.is_empty() {
-        return Err("Gemini returned no text".into());
+    if text.trim().is_empty() {
+        return Err("Gemini returned no text. Your note was left untouched.".into());
     }
-    Ok(json!(text))
+    Ok(ai_safety::verify_and_protect(mode, &original, &text)?)
+}
+
+pub fn gemini(store: &Store, args: &Value) -> Result<Value> {
+    let result = run_gemini_checked(store, args)?;
+    Ok(json!(result.markdown))
+}
+
+pub fn gemini_review(store: &Store, args: &Value) -> Result<Value> {
+    let result = run_gemini_checked(store, args)?;
+    Ok(serde_json::to_value(result)?)
 }
 
 pub fn configure(store: &Store, args: &Value) -> Result<Value> {

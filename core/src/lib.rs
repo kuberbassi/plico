@@ -14,6 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod ai_safety;
 mod online;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -1197,6 +1198,7 @@ impl Store {
                 Ok(json!(true))
             }
             "gemini" => online::gemini(self, args),
+            "gemini_review" => online::gemini_review(self, args),
             "link_preview" => online::link_preview(self, args),
             "drive_config" => online::configure(self, args),
             "drive_connect" => online::connect(self, args),
@@ -1218,7 +1220,7 @@ pub fn dispatch(root: &Path, request: &str) -> String {
         let request: Value = serde_json::from_str(request)?;
         let _guard = if matches!(
             request["op"].as_str(),
-            Some("gemini" | "link_preview" | "sync" | "drive_connect" | "drive_exchange")
+            Some("gemini" | "gemini_review" | "link_preview" | "sync" | "drive_connect" | "drive_exchange")
         ) {
             None
         } else {

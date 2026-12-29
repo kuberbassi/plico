@@ -111,7 +111,23 @@ private val destinations=listOf(
     Destination("archive","Archive",R.drawable.ph_archive),
     Destination("bin","Bin",R.drawable.ph_trash),
 )
-private data class Revision(val id:String,val original:String,val proposed:String)
+private data class Revision(
+    val id:String,
+    val original:String,
+    val proposed:String,
+    val mode:String="format",
+    val originalWords:Int=0,
+    val revisedWords:Int=0,
+    val preservedUrls:Int=0,
+    val totalUrls:Int=0,
+    val preservedAttachments:Int=0,
+    val totalAttachments:Int=0,
+    val preservedEmbeds:Int=0,
+    val totalEmbeds:Int=0,
+    val preservedCode:Int=0,
+    val totalCode:Int=0,
+    val warnings:List<String> = emptyList(),
+)
 private val io = Dispatchers.IO.limitedParallelism(1)
 
 @Composable
@@ -325,11 +341,31 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
             return
         }
         if(!settings.optBoolean("geminiConfigured")){dialog="settings";return}
+        if(target.body.isBlank()){error(IllegalStateException("Write some note content before running AI formatting."));return}
         reformatting=target.id
         scope.launch {
             try{
-                val text=withContext(Dispatchers.IO){Core.call(context,"gemini",obj("text" to target.body,"mode" to mode)) as String}
-                revision=Revision(target.id,target.body,text);dialog="revision"
+                val res=withContext(Dispatchers.IO){Core.call(context,"gemini_review",obj("text" to target.body,"mode" to mode)) as JSONObject}
+                val warnArr=res.optJSONArray("warnings")
+                val warns=buildList{if(warnArr!=null)for(i in 0 until warnArr.length())add(warnArr.optString(i))}
+                revision=Revision(
+                    id=target.id,
+                    original=target.body,
+                    proposed=res.optString("markdown"),
+                    mode=res.optString("mode",mode),
+                    originalWords=res.optInt("originalWords"),
+                    revisedWords=res.optInt("revisedWords"),
+                    preservedUrls=res.optInt("preservedUrls"),
+                    totalUrls=res.optInt("totalUrls"),
+                    preservedAttachments=res.optInt("preservedAttachments"),
+                    totalAttachments=res.optInt("totalAttachments"),
+                    preservedEmbeds=res.optInt("preservedEmbeds"),
+                    totalEmbeds=res.optInt("totalEmbeds"),
+                    preservedCode=res.optInt("preservedCodeBlocks"),
+                    totalCode=res.optInt("totalCodeBlocks"),
+                    warnings=warns.filter{it.isNotBlank()},
+                )
+                dialog="revision"
             }catch(e:Exception){error(e)}
             finally{reformatting=null}
         }
@@ -711,6 +747,8 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
         }
         "revision" -> revision?.let{candidate->
             var proposal by remember(candidate){mutableStateOf(candidate.proposed)}
+            var showOriginal by remember(candidate){mutableStateOf(false)}
+            val hasWarnings=candidate.warnings.isNotEmpty()
             val sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
             ModalBottomSheet(
                 onDismissRequest={dialog=""},
@@ -718,27 +756,62 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                 shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),
                 containerColor=MaterialTheme.colorScheme.surface,
             ){
-                Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                        Box(Modifier.size(42.dp).clip(PlicoSquircle(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
+                        Box(Modifier.size(40.dp).clip(PlicoSquircle(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
                             PhIcon(R.drawable.ph_text_align_left,modifier=Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                         Column(Modifier.weight(1f)){
-                            Text("Review reformatting",fontFamily=PlicoDisplayFont,fontSize=22.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface)
-                            Text("Edit if needed before applying.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if(candidate.mode=="snippet")"Review snippet" else "Review revision",fontFamily=PlicoDisplayFont,fontSize=21.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface)
+                            Text("${candidate.originalWords} → ${candidate.revisedWords} words",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Box(Modifier.fillMaxWidth().height(300.dp).clip(PlicoSquircle(18.dp)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.5f),PlicoSquircle(18.dp))){
-                        RichDocument(proposal,{proposal=it},{},::error,Modifier.fillMaxSize(),docId="rev-${candidate.id}")
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.clip(RoundedCornerShape(50)).background(if(hasWarnings)Color(0x28D97706) else MaterialTheme.colorScheme.secondaryContainer).padding(horizontal=10.dp,vertical=4.dp)){
+                            Text(if(hasWarnings)"Review warnings" else "All data preserved",style=MaterialTheme.typography.labelSmall,fontWeight=FontWeight.SemiBold,color=if(hasWarnings)Color(if(LocalPlicoDark.current)0xFFF6B74B else 0xFFB45309) else MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                        if(candidate.totalUrls>0)Text("${candidate.preservedUrls}/${candidate.totalUrls} links",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(candidate.totalAttachments>0)Text("${candidate.preservedAttachments}/${candidate.totalAttachments} files",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(candidate.totalEmbeds>0)Text("${candidate.preservedEmbeds}/${candidate.totalEmbeds} embeds",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(candidate.totalCode>0)Text("${candidate.preservedCode}/${candidate.totalCode} code",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(hasWarnings){
+                        Column(Modifier.fillMaxWidth().clip(PlicoSquircle(12.dp)).background(Color(0x1FD97706)).border(1.dp,Color(0x4AD97706),PlicoSquircle(12.dp)).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            candidate.warnings.forEach{w->Text("• $w",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurface)}
+                        }
+                    }
+                    Row(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                        listOf(false to "Revised",true to "Original").forEach{(isOrig,lbl)->
+                            val active=showOriginal==isOrig
+                            Box(Modifier.clip(RoundedCornerShape(50)).background(if(active)MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent).clickable{showOriginal=isOrig}.padding(horizontal=14.dp,vertical=6.dp)){
+                                Text(lbl,style=MaterialTheme.typography.labelMedium,color=if(active)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(260.dp).clip(PlicoSquircle(18.dp)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.5f),PlicoSquircle(18.dp))){
+                        if(!showOriginal){
+                            RichDocument(proposal,{proposal=it},{},::error,Modifier.fillMaxSize(),docId="rev-${candidate.id}")
+                        } else {
+                            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp)){
+                                Text(candidate.original,style=MaterialTheme.typography.bodySmall,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={dialog=""}){Text("Discard")}
                         Spacer(Modifier.weight(1f))
+                        OutlinedButton(shape=RoundedCornerShape(50),onClick={
+                            val current=entries.find{it.id==candidate.id}
+                            if(current?.body==candidate.original){
+                                val joined="${current.body.trimEnd()}\n\n---\n\n${proposal.trimStart()}"
+                                patch(candidate.id,obj("body" to joined));dialog=""
+                            } else {error(IllegalStateException("The note changed while reformatting. Try again."));dialog=""}
+                        }){Text("Insert below")}
                         Button(shape=RoundedCornerShape(50),onClick={
                             val current=entries.find{it.id==candidate.id}
                             if(current?.body==candidate.original){patch(candidate.id,obj("body" to proposal));dialog=""}
                             else{error(IllegalStateException("The note changed while reformatting. Try again."));dialog=""}
-                        }){Text("Apply revision",Modifier.padding(horizontal=8.dp))}
+                        }){Text("Replace",Modifier.padding(horizontal=4.dp))}
                     }
                 }
             }
@@ -1303,7 +1376,7 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
             if(item.kind!="folder")Box{
                 MotionIconButton(enabled=!busy,onClick={formatMenu=true}){PhIcon(R.drawable.ph_text_align_left,"Reformat text")}
                 DropdownMenu(formatMenu,{formatMenu=false},shape=PlicoSquircle(18.dp),shadowElevation=2.dp,tonalElevation=0.dp,containerColor=MaterialTheme.colorScheme.surfaceContainerLow,border=BorderStroke(.75.dp,MaterialTheme.colorScheme.outline.copy(alpha=.65f))){
-                    listOf("format" to "Reformat text","restructure" to "Organise text","snippet" to "Generate snippet","offline" to "Tidy spacing (offline)").forEach{(mode,label)->DropdownMenuItem(text={Text(label)},leadingIcon={PhIcon(R.drawable.ph_text_align_left)},onClick={formatMenu=false;onAI(mode)})}
+                    listOf("format" to "Reformat text","restructure" to "Organise text","simplify" to "Simplify & clarify","snippet" to "Generate snippet","offline" to "Tidy spacing (offline)").forEach{(mode,label)->DropdownMenuItem(text={Text(label)},leadingIcon={PhIcon(R.drawable.ph_text_align_left)},onClick={formatMenu=false;onAI(mode)})}
                 }
             }
             if(item.kind=="todo")MotionIconButton(onClick=onReminder){PhIcon(if(item.reminder!=null)R.drawable.ph_bell_fill else R.drawable.ph_bell,"Reminder")}
