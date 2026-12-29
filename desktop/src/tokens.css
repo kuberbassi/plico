@@ -31,17 +31,17 @@
   --card-shadow: 0 8px 24px -14px rgba(30, 58, 138, 0.18), 0 1px 3px rgba(15, 23, 42, 0.06);
   --card-shadow-hover: 0 14px 32px -14px rgba(30, 58, 138, 0.25), 0 2px 6px rgba(15, 23, 42, 0.08);
   --btn-shadow: 0 8px 18px -6px rgba(49, 98, 232, 0.44);
-  --grain-opacity: 0.22;
-  --grain-blend: soft-light;
-  --backdrop-ink: #0f172a;
-  --backdrop-sub: rgba(15, 23, 42, 0.72);
+  --grain-opacity: 0.28;
+  --grain-blend: overlay;
+  --backdrop-ink: #ffffff;
+  --backdrop-sub: rgba(255, 255, 255, 0.88);
   --canvas-bg:
-    radial-gradient(92% 72% at 50% 106%, #e7efff 0%, rgba(231, 239, 255, 0) 62%),
-    radial-gradient(62% 62% at 6% 10%, #a9c1fb 0%, rgba(169, 193, 251, 0) 58%),
-    radial-gradient(62% 60% at 94% 12%, #b6cbfc 0%, rgba(182, 203, 252, 0) 56%),
-    radial-gradient(58% 58% at 18% 68%, #c4d5fc 0%, rgba(196, 213, 252, 0) 55%),
-    radial-gradient(66% 58% at 86% 80%, #d2dffd 0%, rgba(210, 223, 253, 0) 58%),
-    linear-gradient(178deg, #b8cdfc 0%, #cddbfa 48%, #e1eafe 100%);
+    radial-gradient(92% 72% at 50% 106%, #8fb2ff 0%, rgba(143, 178, 255, 0) 62%),
+    radial-gradient(62% 62% at 6% 10%, #1f43cc 0%, rgba(31, 67, 204, 0) 58%),
+    radial-gradient(62% 60% at 94% 12%, #3159e5 0%, rgba(49, 89, 229, 0) 56%),
+    radial-gradient(58% 58% at 18% 68%, #4770f2 0%, rgba(71, 112, 242, 0) 55%),
+    radial-gradient(66% 58% at 86% 80%, #6f95fd 0%, rgba(111, 149, 253, 0) 58%),
+    linear-gradient(178deg, #2d55e8 0%, #446ef2 48%, #6d92fa 100%);
   color: var(--ink);
   background: var(--page);
 }

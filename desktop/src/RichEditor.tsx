@@ -773,6 +773,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       window.removeEventListener("pointerup",onUp);
       window.removeEventListener("pointercancel",onUp);
       document.body.classList.remove("is-dragging-block");
+      handleDom.classList.remove("block-is-dragging");
       setDropLine(null);
     };
 
@@ -781,6 +782,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       if(!dragging&&dist>=5){
         dragging=true;
         document.body.classList.add("is-dragging-block");
+        handleDom.classList.add("block-is-dragging");
         cancelGutterHide();
       }
       if(!dragging||fromIdx<0||!siblings.length)return;

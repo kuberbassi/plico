@@ -159,8 +159,8 @@ class MainActivity: ComponentActivity() {
             val isDark=when(themeMode){"dark"->true;"light"->false;else->systemDark}
             androidx.compose.runtime.SideEffect {
                 val controller=androidx.core.view.WindowCompat.getInsetsController(window,window.decorView)
-                controller.isAppearanceLightStatusBars=!isDark
-                controller.isAppearanceLightNavigationBars=!isDark
+                controller.isAppearanceLightStatusBars=false
+                controller.isAppearanceLightNavigationBars=false
             }
             androidx.compose.runtime.CompositionLocalProvider(LocalPlicoDark provides isDark){
                 MaterialExpressiveTheme(colorScheme=if(isDark)dark else light,typography=PlicoTypography) {
@@ -215,6 +215,14 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
     var entries by remember { mutableStateOf<List<Item>>(emptyList()) }
     var initialLoaded by remember { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val lightBars = !isDark && selected != null
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val win = (view.context as? ComponentActivity)?.window ?: return@SideEffect
+        val controller = androidx.core.view.WindowCompat.getInsetsController(win, view)
+        controller.isAppearanceLightStatusBars = lightBars
+        controller.isAppearanceLightNavigationBars = lightBars
+    }
     var page by rememberSaveable { mutableStateOf("all") }
     var query by rememberSaveable { mutableStateOf("") }
     var matches by remember { mutableStateOf<List<Item>?>(null) }
@@ -964,8 +972,8 @@ private fun WorkspaceContent(
             if(index>=0)gridState.animateScrollToItem(titleEntries+index+if(grouped)2 else 0)
         }
     }
-    val backdropInk=if(LocalPlicoDark.current)Color.White else Color(0xFF0F172A)
-    val backdropSub=if(LocalPlicoDark.current)Color(0xCCFFFFFF) else Color(0xCC0F172A)
+    val backdropInk=Color.White
+    val backdropSub=Color(0xE0FFFFFF)
     Box(modifier.fillMaxSize()){
         LazyVerticalGrid(
             columns=GridCells.Adaptive(minSize=148.dp),state=gridState,

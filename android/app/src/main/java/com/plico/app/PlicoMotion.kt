@@ -126,7 +126,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             .background(
                 Brush.verticalGradient(
                     if (isDark) listOf(Color(0xFF162354), Color(0xFF1E3375), Color(0xFF2A4699))
-                    else listOf(Color(0xFFB8CDFC), Color(0xFFCDDBFA), Color(0xFFE1EAFE))
+                    else listOf(Color(0xFF2D55E8), Color(0xFF446EF2), Color(0xFF6D92FA))
                 )
             )
     ) {
@@ -134,7 +134,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isDark) listOf(Color(0x661C3178), Color.Transparent)
-                    else listOf(Color(0x88A9C1FB), Color.Transparent),
+                    else listOf(Color(0x881F43CC), Color.Transparent),
                     center = Offset(size.width * 0.08f, size.height * 0.08f),
                     radius = size.height * 0.85f,
                 ),
@@ -144,7 +144,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isDark) listOf(Color(0x882F4CA8), Color.Transparent)
-                    else listOf(Color(0xAAE7EFFF), Color.Transparent),
+                    else listOf(Color(0x998FB2FF), Color.Transparent),
                     center = Offset(size.width * 0.50f, size.height * 1.02f),
                     radius = size.height * 0.85f,
                 ),
@@ -154,7 +154,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isDark) listOf(Color(0x66243D8F), Color.Transparent)
-                    else listOf(Color(0x80D2DFFD), Color.Transparent),
+                    else listOf(Color(0x706F95FD), Color.Transparent),
                     center = Offset(size.width * 0.94f, size.height * 0.22f),
                     radius = size.height * 0.78f,
                 ),
