@@ -267,8 +267,8 @@ internal fun NotePreview(markdown:String,modifier:Modifier=Modifier){
  * look properly formatted from Frame 0 while the warm WebView finishes swapping.
  */
 @Composable
-internal fun FullNotePreview(markdown:String,modifier:Modifier=Modifier){
-    val lines=remember(markdown){parsePreview(markdown,24)}
+internal fun FullNotePreview(markdown:String,modifier:Modifier=Modifier,maxLines:Int=24){
+    val lines=remember(markdown,maxLines){parsePreview(markdown,maxLines)}
     val colors=MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(lines.isEmpty()){

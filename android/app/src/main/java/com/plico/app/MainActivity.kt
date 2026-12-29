@@ -755,9 +755,15 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
         }
         "revision" -> revision?.let{candidate->
             var proposal by remember(candidate){mutableStateOf(candidate.proposed)}
-            var showOriginal by remember(candidate){mutableStateOf(false)}
+            var reviewTab by remember(candidate){mutableStateOf("revised")}
             val hasWarnings=candidate.warnings.isNotEmpty()
             val sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
+            val blockSheetDrag=remember {
+                object:NestedScrollConnection {
+                    override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset = available.copy(x=0f)
+                    override suspend fun onPostFling(consumed:Velocity,available:Velocity):Velocity = available.copy(x=0f)
+                }
+            }
             ModalBottomSheet(
                 onDismissRequest={dialog=""},
                 sheetState=sheetState,
@@ -789,18 +795,34 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                         }
                     }
                     Row(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)){
-                        listOf(false to "Revised",true to "Original").forEach{(isOrig,lbl)->
-                            val active=showOriginal==isOrig
-                            Box(Modifier.clip(RoundedCornerShape(50)).background(if(active)MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent).clickable{showOriginal=isOrig}.padding(horizontal=14.dp,vertical=6.dp)){
+                        listOf("revised" to "Revised","edit" to "Edit","original" to "Original").forEach{(key,lbl)->
+                            val active=reviewTab==key
+                            Box(Modifier.clip(RoundedCornerShape(50)).background(if(active)MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent).clickable{reviewTab=key}.padding(horizontal=14.dp,vertical=6.dp)){
                                 Text(lbl,style=MaterialTheme.typography.labelMedium,color=if(active)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
-                    Box(Modifier.fillMaxWidth().height(260.dp).clip(PlicoSquircle(18.dp)).border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.5f),PlicoSquircle(18.dp))){
-                        if(!showOriginal){
-                            RichDocument(proposal,{proposal=it},{},::error,Modifier.fillMaxSize(),docId="rev-${candidate.id}")
-                        } else {
-                            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp)){
+                    // Render natively so opening/closing this sheet never steals WarmEditorPool's WebView from the live note behind it.
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min=180.dp,max=340.dp)
+                            .clip(PlicoSquircle(18.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.5f),PlicoSquircle(18.dp))
+                            .nestedScroll(blockSheetDrag),
+                    ){
+                        when(reviewTab){
+                            "revised" -> Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp)){
+                                FullNotePreview(proposal,maxLines=200)
+                            }
+                            "edit" -> BasicTextField(
+                                value=proposal,
+                                onValueChange={proposal=it},
+                                textStyle=TextStyle(fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace,fontSize=13.sp,lineHeight=20.sp,color=MaterialTheme.colorScheme.onSurface),
+                                cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier=Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
+                            )
+                            else -> Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp)){
                                 Text(candidate.original,style=MaterialTheme.typography.bodySmall,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }

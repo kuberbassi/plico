@@ -275,8 +275,8 @@ fn apply_chrome(window: &WebviewWindow) {
     let dark = window
         .theme()
         .is_ok_and(|theme| theme == tauri::Theme::Dark);
-    let caption: u32 = if dark { 0x001e1b1b } else { 0x00f5f0ed };
-    let text: u32 = if dark { 0x00efefef } else { 0x003a2315 };
+    let caption: u32 = if dark { 0x00171414 } else { 0x00faf5f2 };
+    let text: u32 = if dark { 0x00f6f4f4 } else { 0x00231914 };
     let dark_mode: i32 = i32::from(dark);
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
@@ -457,6 +457,11 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 
 #[cfg(windows)]
 fn toast_message(heading: &str, body: &str) -> windows::core::Result<()> {
+    toast_with_options(heading, body, false)
+}
+
+#[cfg(windows)]
+fn toast_with_options(heading: &str, body: &str, reminder: bool) -> windows::core::Result<()> {
     use windows::{
         core::HSTRING,
         Data::Xml::Dom::XmlDocument,
@@ -466,13 +471,23 @@ fn toast_message(heading: &str, body: &str) -> windows::core::Result<()> {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let xml = if reminder {
+        format!(
+            "<toast scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><audio src=\"ms-winsoundevent:Notification.Reminder\"/></toast>",
+            esc(heading),
+            esc(body),
+        )
+    } else {
+        format!(
+            "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+            esc(heading),
+            esc(body),
+        )
     };
     let doc = XmlDocument::new()?;
-    doc.LoadXml(&HSTRING::from(format!(
-        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
-        esc(heading),
-        esc(body),
-    )))?;
+    doc.LoadXml(&HSTRING::from(xml))?;
     let notification = ToastNotification::CreateToastNotification(&doc)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("com.plico.app"))?
         .Show(&notification)?;
@@ -481,7 +496,21 @@ fn toast_message(heading: &str, body: &str) -> windows::core::Result<()> {
 
 #[cfg(windows)]
 fn toast(title: &str) -> windows::core::Result<()> {
-    toast_message("Plico reminder", title)
+    toast_with_options("Plico reminder", title, true)
+}
+
+#[tauri::command]
+fn test_notification() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        toast_with_options(
+            "Plico reminder test",
+            "Desktop reminder notifications are working.",
+            true,
+        )
+        .map_err(|e| format!("Couldn't show notification: {e}. Check Windows notification settings for Plico."))?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -492,6 +521,9 @@ fn register_toast_identity() -> Result<(), Box<dyn std::error::Error>> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu.create_subkey("Software\\Classes\\AppUserModelId\\com.plico.app")?;
         key.set_value("DisplayName", &"Plico")?;
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = key.set_value("IconUri", &exe.display().to_string());
+        }
     }
     unsafe {
         SetCurrentProcessExplicitAppUserModelID(w!("com.plico.app"))?;
@@ -784,15 +816,22 @@ fn main() {
                 loop {
                     let response = dispatch(&root, json!({"op":"background_tick"}));
                     let result = &response["value"];
+                    let mut had_due = false;
                     if let Some(items) = result["due"].as_array() {
+                        had_due = !items.is_empty();
                         for item in items {
-                            let title = item["title"].as_str().unwrap_or("Todo");
+                            let title = item["title"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("Todo reminder");
                             #[cfg(windows)]
-                            let _ = toast(title);
+                            if let Err(err) = toast(title) {
+                                eprintln!("Plico toast failed: {err}");
+                            }
                             let _ = handle.emit("reminder", item);
                         }
                     }
-                    if result["purged"] == true {
+                    if had_due || result["purged"] == true {
                         let _ = handle.emit("workspace-changed", ());
                     }
                     let delay = if response["ok"] != true {
@@ -852,6 +891,7 @@ fn main() {
             release_hidden_window,
             take_pending_tray_action,
             quit_plico,
+            test_notification,
             set_window_theme,
             app_version,
             check_for_update,

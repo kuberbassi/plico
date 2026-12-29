@@ -20,7 +20,7 @@
 h1, h2, h3, .document-content h1, .document-content h2, .document-content h3 { font-family: var(--font-display); }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 4px 20px 24px; }
-:root.native-toolbar body { padding: 4px 18px 84px 28px; }
+:root.native-toolbar body { padding: 4px 16px 84px 32px; }
 :root.native-toolbar .format-bubble { display: none !important; }
 :root.native-toolbar .command-menu {
   left: 12px !important;

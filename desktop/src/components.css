@@ -46,15 +46,14 @@
 .primary { background: var(--accent); color: var(--accent-ink); box-shadow: var(--btn-shadow); }
 .new-button:hover:not(:disabled), .primary:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
 .primary.danger-fill {
-  background: var(--danger);
-  color: #160a0b;
-  box-shadow: 0 8px 20px -6px color-mix(in srgb, var(--danger) 55%, transparent);
+  background: #dc2626;
+  color: #ffffff;
+  box-shadow: 0 8px 20px -6px rgba(220, 38, 38, 0.52);
 }
-:root[data-theme="light"] .primary.danger-fill { color: #ffffff; }
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) .primary.danger-fill { color: #ffffff; }
+.primary.danger-fill:hover:not(:disabled) {
+  background: #ef4444;
+  color: #ffffff;
 }
-.primary.danger-fill:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 88%, #ffffff); }
 .tonal { background: var(--raised); color: var(--ink); border: 1px solid var(--line); }
 .tonal:hover:not(:disabled) { background: var(--selected); border-color: color-mix(in srgb, var(--accent-text) 28%, var(--line)); }
 .text-button { min-height: 36px; padding: 6px 12px; font-size: 13px; color: var(--accent-text); }

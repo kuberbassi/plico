@@ -304,6 +304,15 @@ export function SettingsDialog({
               <span />
             </button>
           </div>
+          <div className="setting-actions" style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => invoke("test_notification").catch(report)}
+            >
+              Test notification
+            </button>
+          </div>
         </div>
 
         <DesktopUpdateCard />

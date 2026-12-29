@@ -177,7 +177,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   const [context,setContext]=useState<{x:number;y:number;actions:ContextAction[]}|null>(null);
   const [tableTools,setTableTools]=useState<Position|null>(null);
   const tableActive=useRef(false);
-  const [gutter,setGutter]=useState<{from:number;top:number;left:number;dom:HTMLElement;isTask?:boolean}|null>(null);
+  const [gutter,setGutter]=useState<{from:number;top:number;left:number;dom:HTMLElement;isTask?:boolean;isCard?:boolean}|null>(null);
   const [dropLine,setDropLine]=useState<{top:number;left:number;width:number}|null>(null);
   const [colorMenu,setColorMenu]=useState<"highlight"|"text"|null>(null);
   const gutterTimer = useRef<number | null>(null);
@@ -273,7 +273,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       const blk = el ? blockAt(el, editor) : null;
       if (blk) {
         const rect = blk.element.getBoundingClientRect();
-        setGutter(prev => prev?.from === blk.from && prev.top === rect.top && prev.left === rect.left ? prev : { from: blk.from, top: rect.top, left: rect.left, dom: blk.element, isTask: blk.isTask });
+        const isCard = blk.element.classList.contains("embed-card") || blk.element.classList.contains("callout") || !!blk.element.querySelector(":scope > .embed-card, :scope > .callout");
+        setGutter(prev => prev?.from === blk.from && prev.top === rect.top && prev.left === rect.left && prev.isCard === isCard ? prev : { from: blk.from, top: rect.top, left: rect.left, dom: blk.element, isTask: blk.isTask, isCard });
       }
     }
     const hasSelection = !current.empty && editor.isFocused;
@@ -869,7 +870,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left,dom:block.element,isTask:block.isTask});}
     }} onMouseLeave={()=>{scheduleGutterHide();}}>
     {dropLine&&createPortal(<div className="block-drop-line" style={{top:dropLine.top,left:dropLine.left,width:dropLine.width}}/>,document.body)}
-    {editor&&gutter&&!slash&&!context&&gutter.top>=getHeaderBottom()-4&&gutter.top<=window.innerHeight-28&&(gutter.left>=56||document.documentElement.classList.contains("native-toolbar"))&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:document.documentElement.classList.contains("native-toolbar")?3:(gutter.left-60)}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
+    {editor&&gutter&&!slash&&!context&&gutter.top>=getHeaderBottom()-4&&gutter.top<=window.innerHeight-28&&(gutter.left>=56||document.documentElement.classList.contains("native-toolbar"))&&createPortal(<div className="block-gutter" style={{top:gutter.top+(gutter.isCard?12:0),left:document.documentElement.classList.contains("native-toolbar")?4:(gutter.left-60)}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
       <button className="gutter-add-btn" title="Insert block below" aria-label="Insert block below" onMouseDown={e=>e.preventDefault()} onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
       <button
         type="button"
