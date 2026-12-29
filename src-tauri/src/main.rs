@@ -13,10 +13,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow,
-    WebviewWindowBuilder,
+    WebviewWindowBuilder, Wry,
 };
 
 struct WindowGeometry {
@@ -33,6 +33,52 @@ struct AppState {
     generation: AtomicU64,
     window_gate: Mutex<()>,
     geometry: Mutex<Option<WindowGeometry>>,
+    pending_tray_action: Mutex<Option<String>>,
+    tray_startup_item: Mutex<Option<CheckMenuItem<Wry>>>,
+    tray_sync_item: Mutex<Option<MenuItem<Wry>>>,
+    tray_check_update_item: Mutex<Option<MenuItem<Wry>>>,
+}
+
+fn update_tray_sync_state(app: &AppHandle, connected: bool) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(guard) = state.tray_sync_item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let label = if connected {
+                    "Sync Now"
+                } else {
+                    "Sync Now (Drive offline)"
+                };
+                let _ = item.set_text(label);
+                let _ = item.set_enabled(connected);
+            }
+        }
+    }
+}
+
+fn update_tray_startup_checked(app: &AppHandle, enabled: bool) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(guard) = state.tray_startup_item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_checked(enabled);
+            }
+        }
+    }
+}
+
+fn dispatch_tray_action(app: &AppHandle, action: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.emit("tray-action", action);
+    } else if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut pending) = state.pending_tray_action.lock() {
+            *pending = Some(action.to_string());
+        }
+    }
+    show_main(app);
+}
+
+#[tauri::command]
+fn take_pending_tray_action(state: State<'_, AppState>) -> Option<String> {
+    state.pending_tray_action.lock().ok()?.take()
 }
 
 fn dispatch(root: &std::path::Path, request: Value) -> Value {
@@ -47,7 +93,11 @@ fn now_ms() -> i64 {
 }
 
 #[tauri::command]
-async fn core_call(state: State<'_, AppState>, mut request: Value) -> Result<Value, String> {
+async fn core_call(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut request: Value,
+) -> Result<Value, String> {
     let root = state.root.clone();
     let op = request["op"].as_str().unwrap_or("").to_owned();
     let affects_deadline = op == "sync"
@@ -87,6 +137,7 @@ async fn core_call(state: State<'_, AppState>, mut request: Value) -> Result<Val
             }
             let connected = response["value"]["driveConnected"] == true;
             if state.drive_connected.swap(connected, Ordering::Relaxed) != connected {
+                update_tray_sync_state(&app, connected);
                 let _ = state.sync_wake.try_send(());
             }
         }
@@ -122,7 +173,7 @@ fn startup_enabled() -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn set_startup(enabled: bool) -> Result<bool, String> {
+fn set_startup(app: AppHandle, enabled: bool) -> Result<bool, String> {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
@@ -136,7 +187,9 @@ fn set_startup(enabled: bool) -> Result<bool, String> {
             return Err(error.to_string());
         }
     }
-    startup_enabled()
+    let current = startup_enabled()?;
+    update_tray_startup_checked(&app, current);
+    Ok(current)
 }
 
 #[cfg(windows)]
@@ -320,22 +373,32 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn toast(title: &str) -> windows::core::Result<()> {
+fn toast_message(heading: &str, body: &str) -> windows::core::Result<()> {
     use windows::{
         core::HSTRING,
         Data::Xml::Dom::XmlDocument,
         UI::Notifications::{ToastNotification, ToastNotificationManager},
     };
-    let title = title
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
     let doc = XmlDocument::new()?;
-    doc.LoadXml(&HSTRING::from(format!("<toast><visual><binding template=\"ToastGeneric\"><text>Plico reminder</text><text>{title}</text></binding></visual></toast>")))?;
+    doc.LoadXml(&HSTRING::from(format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        esc(heading),
+        esc(body),
+    )))?;
     let notification = ToastNotification::CreateToastNotification(&doc)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("com.plico.app"))?
         .Show(&notification)?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn toast(title: &str) -> windows::core::Result<()> {
+    toast_message("Plico reminder", title)
 }
 
 #[cfg(windows)]
@@ -374,23 +437,98 @@ fn main() {
             plico_core::Store::open(&root).map_err(|error| error.to_string())?;
             let (reminder_wake, reminder_receiver) = mpsc::sync_channel(1);
             let (sync_wake, sync_receiver) = mpsc::sync_channel(1);
+            let initial_settings = dispatch(&root, json!({"op":"settings"}));
+            let initial_connected = initial_settings["value"]["driveConnected"] == true;
+            let initial_startup = startup_enabled().unwrap_or(false);
+            let version = app.package_info().version.to_string();
+
+            let open = MenuItem::with_id(app, "open", "Open Plico", true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let new_note = MenuItem::with_id(app, "new_note", "New Note", true, None::<&str>)?;
+            let new_todo = MenuItem::with_id(app, "new_todo", "New Todo", true, None::<&str>)?;
+            let sync_now = MenuItem::with_id(
+                app,
+                "sync_now",
+                if initial_connected {
+                    "Sync Now"
+                } else {
+                    "Sync Now (Drive offline)"
+                },
+                initial_connected,
+                None::<&str>,
+            )?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let startup_item = CheckMenuItem::with_id(
+                app,
+                "toggle_startup",
+                "Start with Windows",
+                true,
+                initial_startup,
+                None::<&str>,
+            )?;
+            let check_updates = MenuItem::with_id(
+                app,
+                "check_updates",
+                "Check for Updates",
+                true,
+                None::<&str>,
+            )?;
+            let open_settings =
+                MenuItem::with_id(app, "open_settings", "Settings", true, None::<&str>)?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
+            let version_item = MenuItem::with_id(
+                app,
+                "version_info",
+                format!("Plico v{version}"),
+                false,
+                None::<&str>,
+            )?;
+            let website_item =
+                MenuItem::with_id(app, "open_website", "Website", true, None::<&str>)?;
+            let github_item =
+                MenuItem::with_id(app, "open_github", "GitHub Repository", true, None::<&str>)?;
+            let sep4 = PredefinedMenuItem::separator(app)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Plico", true, None::<&str>)?;
+
             app.manage(AppState {
                 root: root.clone(),
                 reminder_wake: reminder_wake.clone(),
                 sync_wake,
-                drive_connected: AtomicBool::new(false),
+                drive_connected: AtomicBool::new(initial_connected),
                 generation: AtomicU64::new(0),
                 window_gate: Mutex::new(()),
                 geometry: Mutex::new(None),
+                pending_tray_action: Mutex::new(None),
+                tray_startup_item: Mutex::new(Some(startup_item.clone())),
+                tray_sync_item: Mutex::new(Some(sync_now.clone())),
+                tray_check_update_item: Mutex::new(Some(check_updates.clone())),
             });
-            let open = MenuItem::with_id(app, "open", "Open Plico", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit Plico", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
+
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open,
+                    &sep1,
+                    &new_note,
+                    &new_todo,
+                    &sync_now,
+                    &sep2,
+                    &startup_item,
+                    &check_updates,
+                    &open_settings,
+                    &sep3,
+                    &version_item,
+                    &website_item,
+                    &github_item,
+                    &sep4,
+                    &quit,
+                ],
+            )?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Plico")
+                .tooltip(format!("Plico v{version}"))
                 .on_tray_icon_event(|tray, event| {
                     if matches!(
                         event,
@@ -405,6 +543,79 @@ fn main() {
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main(app),
+                    "new_note" => dispatch_tray_action(app, "new-note"),
+                    "new_todo" => dispatch_tray_action(app, "new-todo"),
+                    "open_settings" => dispatch_tray_action(app, "open-settings"),
+                    "sync_now" => {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            if state.drive_connected.load(Ordering::Relaxed) {
+                                let _ = state.sync_wake.try_send(());
+                                #[cfg(windows)]
+                                let _ = toast_message("Plico", "Syncing with Google Drive...");
+                            }
+                        }
+                    }
+                    "toggle_startup" => {
+                        let next = !startup_enabled().unwrap_or(false);
+                        let _ = set_startup(app.clone(), next);
+                    }
+                    "check_updates" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(state) = handle.try_state::<AppState>() {
+                                if let Ok(guard) = state.tray_check_update_item.lock() {
+                                    if let Some(item) = guard.as_ref() {
+                                        let _ = item.set_text("Checking for Updates...");
+                                        let _ = item.set_enabled(false);
+                                    }
+                                }
+                            }
+                            let cur_ver = handle.package_info().version.to_string();
+                            let result = match reqwest::Client::builder()
+                                .connect_timeout(Duration::from_secs(15))
+                                .timeout(Duration::from_secs(20))
+                                .build()
+                            {
+                                Ok(http) => updater::check_for_update(&http, &cur_ver).await,
+                                Err(e) => Err(e.to_string()),
+                            };
+                            if let Some(state) = handle.try_state::<AppState>() {
+                                if let Ok(guard) = state.tray_check_update_item.lock() {
+                                    if let Some(item) = guard.as_ref() {
+                                        let _ = item.set_text("Check for Updates");
+                                        let _ = item.set_enabled(true);
+                                    }
+                                }
+                            }
+                            match result {
+                                Ok(info) if info.update_available => {
+                                    #[cfg(windows)]
+                                    let _ = toast_message(
+                                        "Plico update available",
+                                        &format!("Plico v{} is ready to install.", info.latest_version),
+                                    );
+                                    dispatch_tray_action(&handle, "open-settings");
+                                }
+                                Ok(info) => {
+                                    #[cfg(windows)]
+                                    let _ = toast_message(
+                                        "Plico",
+                                        &format!("You're on the latest version (v{}).", info.current_version),
+                                    );
+                                }
+                                Err(err) => {
+                                    #[cfg(windows)]
+                                    let _ = toast_message("Plico update check failed", &err);
+                                }
+                            }
+                        });
+                    }
+                    "open_website" => {
+                        let _ = open_external_url(app.clone(), "https://plico.kuberbassi.com".into());
+                    }
+                    "open_github" => {
+                        let _ = open_external_url(app.clone(), "https://github.com/kuberbassi/plico".into());
+                    }
                     "quit" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit("workspace-quit", ());
@@ -426,10 +637,10 @@ fn main() {
             std::thread::spawn(move || loop {
                 let settings = dispatch(&sync_root, json!({"op":"settings"}));
                 let connected = settings["value"]["driveConnected"] == true;
-                sync_handle
-                    .state::<AppState>()
-                    .drive_connected
-                    .store(connected, Ordering::Relaxed);
+                let state = sync_handle.state::<AppState>();
+                if state.drive_connected.swap(connected, Ordering::Relaxed) != connected {
+                    update_tray_sync_state(&sync_handle, connected);
+                }
                 if connected {
                     let response = dispatch(&sync_root, json!({"op":"sync"}));
                     if response["ok"] == true {
@@ -510,6 +721,7 @@ fn main() {
             startup_enabled,
             set_startup,
             release_hidden_window,
+            take_pending_tray_action,
             quit_plico,
             set_window_theme,
             app_version,

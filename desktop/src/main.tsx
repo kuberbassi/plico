@@ -111,6 +111,7 @@ function App() {
   const busy=useRef(0);
   const backgroundState=useRef({modal:false,busy:false});
   backgroundState.current={modal:!!modal,busy:!!aiBusy||syncing};
+  const trayActionRef=useRef<(action:string)=>void>(()=>{});
   useEffect(()=>{
     localStorage.setItem("plico-view",view);
     localStorage.setItem("plico-selected",selected??"");
@@ -154,7 +155,13 @@ function App() {
       await invoke("release_hidden_window",{generation:event.payload}).catch(report);
     });
     const quit=listen("workspace-quit",async()=>{await flushEdits();await invoke("quit_plico").catch(report);});
-    return()=>{document.removeEventListener("visibilitychange",visibility);reminder.then(stop=>stop());changed.then(stop=>stop());hidden.then(stop=>stop());quit.then(stop=>stop());};
+    const runTrayAction=(action:string|null)=>{
+      if(!action)return;
+      trayActionRef.current(action);
+    };
+    const trayEvent=listen<string>("tray-action",event=>{runTrayAction(event.payload);});
+    invoke<string|null>("take_pending_tray_action").then(runTrayAction).catch(()=>{});
+    return()=>{document.removeEventListener("visibilitychange",visibility);reminder.then(stop=>stop());changed.then(stop=>stop());hidden.then(stop=>stop());quit.then(stop=>stop());trayEvent.then(stop=>stop());};
   },[]);
   useEffect(()=>{
     const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -247,6 +254,11 @@ function App() {
         select(item);setFocusTitle(true);
       }
     }catch(error){report(error);}finally{busy.current--;}
+  };
+  trayActionRef.current=(action:string)=>{
+    if(action==="new-note")void create("note");
+    else if(action==="new-todo")void create("todo");
+    else if(action==="open-settings")setModal({kind:"settings"});
   };
   const openMenu=(kind:MenuState["kind"],event:MouseEvent<HTMLElement>,id?:string)=>{
     const box=event.currentTarget.getBoundingClientRect();
