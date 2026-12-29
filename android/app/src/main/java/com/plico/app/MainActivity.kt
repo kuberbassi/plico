@@ -188,6 +188,8 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
     var reformatting by remember { mutableStateOf<String?>(null) }
     var settings by remember { mutableStateOf(JSONObject()) }
     var connected by remember { mutableStateOf(Drive.enabled(context)) }
+    var connectingDrive by remember { mutableStateOf(false) }
+    var driveError by remember { mutableStateOf<String?>(null) }
     var syncing by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
     val gridState=rememberLazyGridState()
@@ -222,25 +224,97 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
             finally{syncing=false}
         }
     }
+    fun friendlyGoogleAuthError(t: Throwable): String {
+        val code = (t as? com.google.android.gms.common.api.ApiException)?.statusCode
+        return when (code) {
+            10 -> "Google OAuth mismatch (code 10). Verify package com.plico.app and release SHA-1 in Google Cloud Console."
+            12501 -> "Google sign-in was cancelled."
+            7 -> "Network error while connecting to Google Drive."
+            else -> t.message?.takeIf { it.isNotBlank() } ?: "Google Drive authorization failed."
+        }
+    }
     fun authorize(token:String) {
-        connected=true;Drive.setEnabled(context,true)
+        connectingDrive=true;driveError=null
         scope.launch {
-            try { withContext(Dispatchers.IO){Core.call(context,"drive_config",obj("accessToken" to token));Core.call(context,"sync");Reminders.schedule(context)};refresh() }
-            catch(e:Exception){error(e)}
+            try {
+                withContext(Dispatchers.IO){
+                    Core.call(context,"drive_config",obj("accessToken" to token))
+                    Core.call(context,"sync")
+                    Reminders.schedule(context)
+                }
+                Drive.setEnabled(context,true)
+                connected=true
+                driveError=null
+                refresh()
+                snackbar.showSnackbar("Google Drive connected & synced.")
+            } catch(e:Exception) {
+                Drive.setEnabled(context,false)
+                connected=false
+                val msg=e.message?.takeIf{it.isNotBlank()}?:"Couldn't sync with Google Drive."
+                driveError=msg
+                error(IllegalStateException(msg))
+            } finally {
+                connectingDrive=false
+            }
         }
     }
     val googleResolution=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
         if(result.resultCode==android.app.Activity.RESULT_OK) {
-            try { Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(result.data).accessToken?.let(::authorize) }
-            catch(e:Exception){error(e)}
+            try {
+                val authResult = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(result.data)
+                val token = authResult.accessToken
+                if (token != null) {
+                    authorize(token)
+                } else {
+                    connectingDrive=false
+                    val msg="Google did not return an access token."
+                    driveError=msg
+                    error(IllegalStateException(msg))
+                }
+            } catch(e:Exception) {
+                connectingDrive=false
+                val msg=friendlyGoogleAuthError(e)
+                driveError=msg
+                error(IllegalStateException(msg))
+            }
+        } else {
+            connectingDrive=false
+            val msg="Google sign-in was cancelled."
+            driveError=msg
+            error(IllegalStateException(msg))
         }
     }
     fun connect() {
+        if(connectingDrive)return
+        connectingDrive=true;driveError=null
         Identity.getAuthorizationClient(context).authorize(Drive.request())
             .addOnSuccessListener { result ->
-                if(result.hasResolution()) result.pendingIntent?.let { googleResolution.launch(IntentSenderRequest.Builder(it).build()) }
-                else result.accessToken?.let(::authorize)
-            }.addOnFailureListener { error(it) }
+                if(result.hasResolution()) {
+                    val intent = result.pendingIntent
+                    if (intent != null) {
+                        googleResolution.launch(IntentSenderRequest.Builder(intent).build())
+                    } else {
+                        connectingDrive=false
+                        val msg="Google sign-in prompt could not be opened."
+                        driveError=msg
+                        error(IllegalStateException(msg))
+                    }
+                } else {
+                    val token = result.accessToken
+                    if (token != null) authorize(token)
+                    else {
+                        connectingDrive=false
+                        val msg="Google did not return an access token."
+                        driveError=msg
+                        error(IllegalStateException(msg))
+                    }
+                }
+            }.addOnFailureListener {
+                connectingDrive=false
+                val msg=friendlyGoogleAuthError(it)
+                driveError=msg
+                error(IllegalStateException(msg))
+            }
     }
     fun patch(id:String, value:JSONObject) {
         editGeneration++
@@ -334,7 +408,20 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
         OnboardingScreen(
             isDark=isDark,
             connected=connected,
+            connectingDrive=connectingDrive,
+            driveError=driveError,
+            geminiConfigured=settings.optBoolean("geminiConfigured"),
+            snackbar=snackbar,
             onConnectDrive=::connect,
+            onSaveGeminiKey={ key ->
+                scope.launch {
+                    try {
+                        withContext(io){ Core.call(context,"gemini_config",obj("key" to key)) }
+                        refresh()
+                        snackbar.showSnackbar(if(key.isBlank())"Gemini API key removed." else "Gemini API key saved.")
+                    } catch(e:Exception){ error(e) }
+                }
+            },
             onFinish={
                 prefs.edit().putBoolean("onboarded",true).apply()
                 showOnboarding=false
@@ -633,8 +720,8 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                 }
             }
         }
-        "settings" -> SettingsDialog(settings,connected,syncing,themeMode=themeMode,onThemeMode=onThemeMode,onDismiss={dialog=""},onConnect=::connect,onSync=::sync,onRefresh={scope.launch{try{refresh()}catch(e:Exception){error(e)}}},onError=::error,onDisconnect={
-            Drive.setEnabled(context,false);connected=false
+        "settings" -> SettingsDialog(settings,connected,connectingDrive,driveError,syncing,themeMode=themeMode,onThemeMode=onThemeMode,onDismiss={dialog=""},onConnect=::connect,onSync=::sync,onRefresh={scope.launch{try{refresh()}catch(e:Exception){error(e)}}},onError=::error,onDisconnect={
+            Drive.setEnabled(context,false);connected=false;driveError=null
             scope.launch{withContext(io){Core.call(context,"drive_disconnect")};refresh()}
         },onGemini={key,model->scope.launch{try{withContext(io){Core.call(context,"gemini_config",if(key==null)obj("model" to model)else obj("key" to key,"model" to model))};refresh()}catch(e:Exception){error(e)}}})
     }
@@ -1243,7 +1330,7 @@ private fun SettingsSection(icon:Int,tint:Color,badge:Color,title:String,subtitl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDialog(settings:JSONObject,connected:Boolean,syncing:Boolean,themeMode:String,onThemeMode:(String)->Unit,onDismiss:()->Unit,onConnect:()->Unit,onDisconnect:()->Unit,onSync:()->Unit,onRefresh:()->Unit,onError:(Throwable)->Unit,onGemini:(String?,String)->Unit){
+private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive:Boolean,driveError:String?,syncing:Boolean,themeMode:String,onThemeMode:(String)->Unit,onDismiss:()->Unit,onConnect:()->Unit,onDisconnect:()->Unit,onSync:()->Unit,onRefresh:()->Unit,onError:(Throwable)->Unit,onGemini:(String?,String)->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var key by remember{mutableStateOf("")}
@@ -1326,10 +1413,21 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,syncing:Boolean
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
                         Text("Connected",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
                         OutlinedButton(onClick=onDisconnect,shape=RoundedCornerShape(50)){Text("Disconnect")}
-                        Button(onClick=onSync,enabled=!syncing,shape=RoundedCornerShape(50)){Text(if(syncing)"Syncing…" else "Sync")}
+                        Button(onClick=onSync,enabled=!syncing,shape=RoundedCornerShape(50)){Text(if(syncing)"Syncing..." else "Sync")}
                     }
                 } else {
-                    Button(onClick=onConnect,shape=RoundedCornerShape(50),modifier=Modifier.fillMaxWidth()){Text("Connect Google Drive")}
+                    Button(onClick=onConnect,enabled=!connectingDrive,shape=RoundedCornerShape(50),modifier=Modifier.fillMaxWidth()){
+                        if(connectingDrive){
+                            CircularProgressIndicator(modifier=Modifier.size(16.dp),strokeWidth=2.dp,color=Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Connecting...")
+                        } else {
+                            Text(if(driveError!=null)"Retry Google Drive" else "Connect Google Drive")
+                        }
+                    }
+                }
+                if(!driveError.isNullOrBlank()&&!connected){
+                    Text(driveError,style=MaterialTheme.typography.bodySmall,color=if(LocalPlicoDark.current)Color(0xFFFCA5A5) else Color(0xFFB91C1C))
                 }
             }
             SettingsSection(R.drawable.ph_bell_fill,MaterialTheme.colorScheme.onSecondaryContainer,MaterialTheme.colorScheme.secondaryContainer,"Reminders",if(notifyGranted&&exactGranted)"Notifications and exact timing are ready." else "Check notification and alarm permissions."){
