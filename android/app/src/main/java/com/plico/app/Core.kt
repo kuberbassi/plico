@@ -24,6 +24,7 @@ fun obj(vararg values: Pair<String, Any?>): JSONObject = JSONObject().apply {
 }
 fun JSONArray.items(): List<Item> = (0 until length()).map { Item(getJSONObject(it)) }
 
+@androidx.compose.runtime.Immutable
 data class Item(val json: JSONObject) {
     val id get() = json.getString("id")
     val kind get() = json.getString("kind")
@@ -42,7 +43,8 @@ data class Item(val json: JSONObject) {
     val reminder get() = json.longOrNull("reminderAt")
     val repeat get() = json.longOrNull("repeatMinutes")
     val until get() = json.longOrNull("repeatUntil")
-    fun with(patch: JSONObject): Item = Item(JSONObject(json.toString()).apply {
+    fun with(patch: JSONObject): Item = Item(JSONObject().apply {
+        json.keys().forEach { key -> put(key,json.get(key)) }
         patch.keys().forEach { key -> put(key, patch.get(key)) }
         put("updatedAt",System.currentTimeMillis())
     })

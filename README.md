@@ -1,33 +1,104 @@
 <div align="center">
   <img src="desktop/public/plico.png" alt="Plico" width="112" />
-  <h1>plico</h1>
+  <h1>Plico</h1>
   <p><strong>Notes. Todos. Clarity.</strong></p>
-  <p>A small, offline-first workspace for everything on your mind.</p>
-  <p>Windows &amp; Android</p>
+  <p>A small, offline-first personal workspace for Windows and Android.</p>
+  <p>
+    <a href="https://plico.kuberbassi.com">Website</a> ·
+    <a href="https://plico.kuberbassi.com/privacy/">Privacy</a> ·
+    <a href="https://plico.kuberbassi.com/terms/">Terms</a> ·
+    <a href="https://github.com/kuberbassi/plico/releases/latest">Releases</a> ·
+    <a href="LICENSE">AGPL-3.0-only</a> ·
+    <a href="SECURITY.md">Security</a>
+  </p>
 </div>
 
 <p align="center"><img src="docs/plico-windows.png" alt="Plico Windows workspace with note cards and a todo list" width="900" /></p>
 
-## Make room for your thoughts
+## Highlights
 
-- **Write freely** - a rich block editor with slash commands, callouts, quotes, headings, toggles, tables, code, checklists and attachments.
-- **Stay on top of things** - newest-first todos, quick deletion, custom reminders, and repeating tasks.
-- **Keep everything close** - nested folders, favourites, recent notes, archive, a 15-day note bin and offline search.
-- **Feel at home** - tactile springs, animated note transitions, compact navigation and light/dark appearance.
-- **Connect when you want** - optional private Google Drive sync and Gemini-assisted formatting.
+- **Write freely** — Notion-style rich block editor (Tiptap 3) with live Markdown auto-formatting (`#`, `##`, `###`, checklists, bullets, quotes, code, `**bold**`, `*italic*`, `~~strike~~`), slash commands, callouts, toggles, tables, smart Markdown paste, and local attachments.
+- **Stay on top of things** — newest-first todos, quick deletion, custom reminders, and repeating tasks with native Android notifications and first-launch setup.
+- **Keep everything close** — nested folders with long-press quick actions, cycle/orphan protection, favourites, recent notes, archive, a 15-day note bin, and instant offline FTS5 search.
+- **Light footprint & fluid motion** — 120Hz Compose UI with warm reusable editor pooling, formatted transition previews, consistent rounded bottom sheets, light/dark/system themes, landscape support, and Windows tray lifecycle that frees WebView memory when closed.
+- **Private sync & verified backups** — optional two-way Google Drive (`drive.appdata`) sync using per-device files, field-level LWW stamps, permanent tombstones, and atomic SQLite merges—plus SHA-256 verified JSON export/import (API keys and OAuth tokens are never included) and an in-app database integrity check. Android excludes local databases, attachments, and prefs from cloud backup and device-to-device transfer (`data_extraction_rules.xml`).
+- **Verified updates** — built-in Windows (NSIS) and Android (`PackageInstaller`) updaters with Ed25519 manifest signatures and SHA-256 verification.
 
-Both apps use a shared Rust and SQLite core, the Tiptap editor and Phosphor icons. On Windows, closing the workspace releases its rendering processes while reminders and sync continue in the tray. Enable **Launch at sign-in** in Settings for quiet background startup.
+## Architecture
+
+```mermaid
+flowchart TB
+  subgraph Clients["Client Apps"]
+    WIN["Windows App\n(Tauri 2.13 + React 19 + Tiptap)"]
+    AND["Android App\n(Kotlin + Jetpack Compose + M3)"]
+  end
+
+  subgraph Core["Shared Native Core (Rust)"]
+    CORE["plico-core\n(Domain, Merge, Reminders, Bin)"]
+    DB[("Local SQLite\n(Bundled, Offline-First)")]
+    CORE --> DB
+  end
+
+  subgraph Optional["Optional Integrations"]
+    GDRIVE["Google Drive API\n(Hidden appDataFolder)"]
+    GEMINI["Gemini API\n(User BYOK Key)"]
+  end
+
+  subgraph Updates["Verified Release Pipeline"]
+    GH["GitHub Releases\n(checksums-sha256.txt + .sig)"]
+    UPD["Ed25519 + SHA-256\nIn-App Updaters"]
+    GH --> UPD
+  end
+
+  WIN -->|Tauri IPC| CORE
+  AND -->|JNI Bridge| CORE
+  CORE -.->|Optional 2-Way Sync| GDRIVE
+  CORE -.->|Optional Reformat| GEMINI
+  WIN --> UPD
+  AND --> UPD
+```
+
+### Release & Update Flow
+
+```mermaid
+flowchart LR
+  MAIN["main branch"] -->|"git push origin main:release"| REL["release branch"]
+  REL --> WINB["Windows NSIS\n(currentUser, /S /UPDATE /R)"]
+  REL --> ANDB["Signed Android APK\n(arm64-v8a, 16KB aligned)"]
+  WINB --> PUB["GitHub Release\nSHA-256 + Ed25519 .sig + Attestation"]
+  ANDB --> PUB
+  PUB --> STAMP["Stamp version back to main [skip ci]"]
+```
+
+## Project Layout
+
+```text
+core/                 Shared Rust + SQLite core (plico-core)
+src-tauri/            Windows Tauri 2.13 shell, tray lifecycle, updater, external URL guard
+desktop/              React 19 + Tiptap 3 + Vite 7 frontend (also bundled into Android)
+android/              Kotlin + Jetpack Compose app, JNI wrapper, WorkManager sync & updater
+website/              Landing page (https://plico.kuberbassi.com) & SEO/LLM files
+scripts/release/      SemVer bump, multi-manifest stamper, Ed25519 checksum signer
+keys/                 Public Ed25519 verification key (private key stored outside git)
+.github/workflows/    CI (quality.yml) and automated release pipeline (release.yml)
+docs/RELEASING.md     Release instructions, public fingerprints, and recovery commands
+SECURITY.md           Vulnerability reporting and release integrity policy
+```
 
 ## Build
 
-On Windows, install Node.js, Rust with MSVC tooling and the WebView2 runtime.
+### Windows
+
+Install Node.js 22+, Rust (MSVC toolchain), and the WebView2 runtime.
 
 ```powershell
 npm.cmd --prefix desktop ci
 & .\desktop\node_modules\.bin\tauri.cmd build --bundles nsis
 ```
 
-For Android, install Node.js, JDK 17 or later, Android SDK 36, NDK 27.2.12479018, and the two Rust targets.
+### Android
+
+Install Node.js 22+, JDK 17+, Android SDK 36, NDK `27.2.12479018`, and Rust Android targets.
 
 ```powershell
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -35,11 +106,13 @@ npm.cmd --prefix desktop ci
 powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1
 ```
 
-The script generates the shared Rust libraries and Gradle builds the bundled rich editor before assembling the debug APK.
-It supports `-Release` for release compilation. Configure an Android signing key for distribution builds.
+Pass `-Release` for a release-signed APK (requires `android/keystore.properties` or `ANDROID_KEYSTORE_*` environment variables).
+
+### Checks
 
 ```powershell
 cargo test -p plico-core --locked
+cargo test -p plico --bin plico
 npm.cmd --prefix desktop run build
 ```
 
@@ -48,25 +121,39 @@ npm.cmd --prefix desktop run build
 
 ### Connect Google Drive
 
-Local functionality is immediately available. To enable cloud sync, create a Google Cloud project and enable the Drive API. Configure the OAuth consent screen and add the account as a test user if the project is in testing.
+Local functionality works immediately offline. To enable cloud sync, create a Google Cloud project, enable the **Google Drive API**, configure the OAuth consent screen with scope `https://www.googleapis.com/auth/drive.appdata`, and register both clients in the same project:
 
-Register both clients under the same Google Cloud project.
+- **Windows:** Desktop OAuth client (`PLICO_GOOGLE_CLIENT_ID` and `PLICO_GOOGLE_CLIENT_SECRET`).
+- **Android:** Android OAuth client with package `com.plico.app` and your signing certificate's SHA-1 fingerprint (see [docs/RELEASING.md](docs/RELEASING.md) for the release SHA-1, or run `./gradlew.bat :app:signingReport` inside `android/` for debug).
 
-- Windows uses a Desktop OAuth client. Enter its client ID and secret in Plico settings, then grant consent in the system browser.
-- Android uses an Android OAuth client with package `com.plico.app` and the signing certificate's SHA-1 fingerprint. Run `./gradlew.bat :app:signingReport` from the Android project directory to obtain the fingerprint, and connect in Plico settings.
+Edits to independent fields merge automatically; concurrent edits to the same field resolve by the most recent revision. Deleted items stay as tombstones so offline devices cannot resurrect stale copies.
 
-Plico uses the `drive.appdata` scope. The Windows app syncs periodically while running, including when minimised to the tray. Android syncs while open and schedules network-connected background work. Edits to independent fields merge, while concurrent changes to the same field resolve by the most recent revision. Deleted items are retained as tombstones so offline devices cannot restore stale copies.
-
-[Google Drive app data](https://developers.google.com/workspace/drive/api/guides/appdata) · [Desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Android authorization](https://developer.android.com/identity/authorization)
+[Google Drive appDataFolder](https://developers.google.com/workspace/drive/api/guides/appdata) · [Desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Android authorization](https://developer.android.com/identity/authorization)
 
 ### Reminders and Gemini
 
-Windows runs its reminder scheduler in the tray when the main window closes. Quit from the tray menu to stop Plico. Android uses native alarms and notifications. Grant notification access and exact alarm access if precise timing is required.
-
-Gemini is optional. Add your own API key and an available text model in Settings to enable formatting, restructuring and snippet generation. Select a model supported by your account and free-tier quota. The local Markdown cleanup and formatting tools work offline.
+- **Windows:** Runs its reminder scheduler in the system tray when the window closes; quit from the tray menu to exit completely.
+- **Android:** Uses native alarms and notifications (`POST_NOTIFICATIONS` and `SCHEDULE_EXACT_ALARM`).
+- **Gemini (optional):** Add your own API key in Settings for formatting, restructuring, and snippet generation. Local Markdown cleanup tools work fully offline.
 
 </details>
 
-## Credits
+## Recovering the Android keystore
 
-The Android motion and folder interactions draw inspiration from [GoodNotesCompose](https://github.com/xephosbot/GoodNotesCompose) and [Iris UI Kit](https://github.com/Markus-Q/ColorOS-17-Jetpack-Compose). License notices for adapted code are included in [the Android assets](android/app/src/main/assets/licenses).
+If `plico-release.jks` is lost locally, restore it from the `ANDROID_KEYSTORE_BASE64` backup in Bitwarden:
+
+```powershell
+[IO.File]::WriteAllBytes("C:\Users\me\Documents\Dev\Android Dev\keystores\plico-release.jks", [Convert]::FromBase64String("<PASTE_ANDROID_KEYSTORE_BASE64>"))
+```
+
+See [docs/RELEASING.md](docs/RELEASING.md) for the release pipeline and [SECURITY.md](SECURITY.md) for security reporting and integrity verification.
+
+## License & Notices
+
+Plico is licensed under the **[GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE)**.
+
+Bundled third-party notices are located in [android/app/src/main/assets/licenses](android/app/src/main/assets/licenses).
+
+## Author
+
+Built by **Kuber Bassi** · [kuberbassi.com](https://kuberbassi.com) · [me@kuberbassi.com](mailto:me@kuberbassi.com)

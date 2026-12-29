@@ -9,6 +9,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Shader
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,43 +23,169 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+import kotlin.random.Random
+
+val LocalPlicoDark = compositionLocalOf { false }
+
+@OptIn(ExperimentalTextApi::class)
+val PlicoDisplayFont = FontFamily(
+    Font(R.font.bricolage_grotesque, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.bricolage_grotesque, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.bricolage_grotesque, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))),
+)
+
+@OptIn(ExperimentalTextApi::class)
+val PlicoBodyFont = FontFamily(
+    Font(R.font.dm_sans, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+    Font(R.font.dm_sans, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.dm_sans, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.dm_sans, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))),
+)
+
+val PlicoTypography = Typography(
+    displayLarge = TextStyle(fontFamily = PlicoDisplayFont, fontWeight = FontWeight.Bold, fontSize = 38.sp, letterSpacing = (-1.1).sp),
+    headlineLarge = TextStyle(fontFamily = PlicoDisplayFont, fontWeight = FontWeight.Bold, fontSize = 32.sp, letterSpacing = (-0.9).sp),
+    headlineMedium = TextStyle(fontFamily = PlicoDisplayFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, letterSpacing = (-0.5).sp),
+    titleLarge = TextStyle(fontFamily = PlicoDisplayFont, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, letterSpacing = (-0.3).sp),
+    titleMedium = TextStyle(fontFamily = PlicoDisplayFont, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, letterSpacing = (-0.2).sp),
+    titleSmall = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+    bodyLarge = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.Normal, fontSize = 16.sp),
+    bodyMedium = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.Normal, fontSize = 14.sp),
+    bodySmall = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.Normal, fontSize = 12.5.sp),
+    labelLarge = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+    labelMedium = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.Medium, fontSize = 12.sp),
+    labelSmall = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.Medium, fontSize = 11.sp),
+)
+
+@Composable
+fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
+    // Generated once and tiled with BitmapShader for zero per-frame allocations at 120Hz.
+    val grainPaint = remember(isDark) {
+        val size = 128
+        val pixels = IntArray(size * size)
+        val rng = Random(42)
+        val alpha = if (isDark) 20 else 16
+        for (i in pixels.indices) {
+            val v = rng.nextInt(256)
+            pixels[i] = (alpha shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        android.graphics.Paint().apply {
+            shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
+    }
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    if (isDark) listOf(Color(0xFF162354), Color(0xFF1E3375), Color(0xFF2A4699))
+                    else listOf(Color(0xFF5273F2), Color(0xFF7194F9), Color(0xFFA6C4FF))
+                )
+            )
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0x661C3178), Color.Transparent)
+                    else listOf(Color(0x994666F0), Color.Transparent),
+                    center = Offset(size.width * 0.08f, size.height * 0.08f),
+                    radius = size.height * 0.85f,
+                ),
+                radius = size.height * 0.85f,
+                center = Offset(size.width * 0.08f, size.height * 0.08f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0x882F4CA8), Color.Transparent)
+                    else listOf(Color(0xAAC6E3FF), Color.Transparent),
+                    center = Offset(size.width * 0.50f, size.height * 1.02f),
+                    radius = size.height * 0.85f,
+                ),
+                radius = size.height * 0.85f,
+                center = Offset(size.width * 0.50f, size.height * 1.02f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0x66243D8F), Color.Transparent)
+                    else listOf(Color(0x8086AAFF), Color.Transparent),
+                    center = Offset(size.width * 0.94f, size.height * 0.22f),
+                    radius = size.height * 0.78f,
+                ),
+                radius = size.height * 0.78f,
+                center = Offset(size.width * 0.94f, size.height * 0.22f),
+            )
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
+            }
+        }
+    }
+}
+
+@Composable
+fun Modifier.plicoCardSurface(shape: Shape = PlicoSquircle(PlicoMotion.CardRadius)): Modifier {
+    val isDark = LocalPlicoDark.current
+    val colors = MaterialTheme.colorScheme
+    return shadow(
+        elevation = if (isDark) 2.dp else 1.5.dp,
+        shape = shape,
+        ambientColor = if (isDark) Color(0x2E000000) else Color(0x181E3A8A),
+        spotColor = if (isDark) Color(0x33000000) else Color(0x1C1E3A8A),
+        clip = false,
+    )
+        .clip(shape)
+        .background(colors.surfaceContainerLow)
+        .border(.75.dp, colors.outline.copy(alpha = if (isDark) .68f else .75f), shape)
+}
 
 /**
- * Uniform continuous-curvature corner shape adapted from Iris UI Kit's
- * SmoothRoundedCornerShape (Markus-Q, Apache-2.0). See bundled license.
+ * Uniform continuous-curvature corner shape.
  * The straight edge transitions into the curved corner through cubic segments.
  */
 @Immutable
@@ -135,8 +265,7 @@ fun SharedTransitionScope.noteMorph(
     movingRadius: Dp,
     modifier: Modifier = Modifier,
 ): Modifier {
-    // The radius follows the incoming/outgoing state, as in GoodNotesCompose's
-    // shared bounds shape morph. Bounds use a soft, critically damped spring.
+    // The radius follows the incoming/outgoing state; bounds use a soft, critically damped spring.
     val radius = visibility.transition.animateDp(
         transitionSpec = { spring(dampingRatio = .9f, stiffness = Spring.StiffnessMediumLow) },
         label = "note corner",
@@ -148,7 +277,7 @@ fun SharedTransitionScope.noteMorph(
         .sharedBounds(
             sharedContentState = rememberSharedContentState("note/$id"),
             animatedVisibilityScope = visibility,
-            boundsTransform = BoundsTransform { _, _ -> spring(dampingRatio = .79f, stiffness = Spring.StiffnessMediumLow) },
+            boundsTransform = BoundsTransform { _, _ -> spring(dampingRatio = .90f, stiffness = 680f) },
             resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
             clipInOverlayDuringTransition = OverlayClip(shape),
         )
@@ -156,20 +285,21 @@ fun SharedTransitionScope.noteMorph(
 }
 
 @Composable
-fun Modifier.frostedSurface(haze: HazeState, shape: Shape = PlicoSquircle(PlicoMotion.GlassRadius)): Modifier {
+fun Modifier.floatingSurface(shape: Shape = RoundedCornerShape(50)): Modifier {
+    val isDark = LocalPlicoDark.current
     val colors = MaterialTheme.colorScheme
-    return clip(shape)
-        .hazeEffect(
-            state = haze,
-            style = HazeStyle(
-                backgroundColor = colors.background,
-                tint = HazeTint(colors.surface.copy(alpha = .72f)),
-                blurRadius = 24.dp,
-                noiseFactor = 0f,
-            ),
-        )
-        .border(.75.dp, colors.onSurface.copy(alpha = .12f), shape)
+    return shadow(
+        elevation = if (isDark) 3.dp else 2.5.dp,
+        shape = shape,
+        ambientColor = if (isDark) Color(0x30000000) else Color(0x1A1E3A8A),
+        spotColor = if (isDark) Color(0x38000000) else Color(0x1E1E3A8A),
+        clip = false,
+    )
+        .clip(shape)
+        .background(colors.surfaceContainerLow.copy(alpha = .98f))
+        .border(.75.dp, colors.outline.copy(alpha = if (isDark) .62f else .72f), shape)
 }
+
 
 @Composable
 fun MotionIconButton(
@@ -202,17 +332,26 @@ fun MotionAction(
 ) {
     val interactions = remember { MutableInteractionSource() }
     val feedback = LocalHapticFeedback.current
-    val shape = PlicoSquircle(PlicoMotion.ControlRadius)
+    val shape = RoundedCornerShape(50)
     Row(
         modifier.defaultMinSize(minHeight = 48.dp)
             .tactilePress(interactions)
+            .then(
+                if (primary) Modifier.shadow(
+                    elevation = 2.5.dp,
+                    shape = shape,
+                    ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = .24f),
+                    spotColor = MaterialTheme.colorScheme.primary.copy(alpha = .28f),
+                    clip = false,
+                ) else Modifier
+            )
             .clip(shape)
             .background(if (primary) MaterialTheme.colorScheme.primary else Color.Transparent)
             .clickable(interactions, indication = null, role = Role.Button) {
                 feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )

@@ -1,0 +1,377 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - release
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'site/**'
+      - '.github/release-notes/**'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "SemVer bump type"
+        required: false
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!contains(github.event.head_commit.message, '[skip ci]') &&
+       !contains(github.event.head_commit.message, 'chore(release)'))
+    outputs:
+      should_release: ${{ steps.version.outputs.should_release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Compute next version from git tags
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          bump="${INPUT_BUMP:-patch}"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            existing_tag="$(git tag --points-at HEAD --list 'v*' | head -n1 || true)"
+            if [[ -n "$existing_tag" ]]; then
+              echo "HEAD is already tagged ($existing_tag); skipping release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          version="$(node scripts/release/next-version.mjs "$bump")"
+          tag="v${version}"
+          echo "Next release: ${tag} (bump=${bump})"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows NSIS installer
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Stamp release version
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/release/set-version.mjs "$env:RELEASE_VERSION"
+        shell: pwsh
+
+      - name: Verify Google Drive OAuth secrets are configured
+        env:
+          PLICO_GOOGLE_CLIENT_ID: ${{ secrets.PLICO_GOOGLE_CLIENT_ID }}
+          PLICO_GOOGLE_CLIENT_SECRET: ${{ secrets.PLICO_GOOGLE_CLIENT_SECRET }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PLICO_GOOGLE_CLIENT_ID) -or
+              [string]::IsNullOrWhiteSpace($env:PLICO_GOOGLE_CLIENT_SECRET)) {
+            throw "Configure PLICO_GOOGLE_CLIENT_ID and PLICO_GOOGLE_CLIENT_SECRET repository secrets before releasing."
+          }
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          $nsisPath = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+          if (-not (Test-Path (Join-Path $nsisPath 'makensis.exe'))) {
+            throw "NSIS installation was not found at $nsisPath."
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $nsisPath
+
+      - name: Install frontend dependencies
+        run: npm --prefix desktop ci
+
+      - name: Test Rust core and desktop updater
+        shell: pwsh
+        run: |
+          cargo test -p plico-core --locked
+          cargo test -p plico --bin plico --locked
+
+      - name: Build Tauri NSIS installer
+        env:
+          PLICO_GOOGLE_CLIENT_ID: ${{ secrets.PLICO_GOOGLE_CLIENT_ID }}
+          PLICO_GOOGLE_CLIENT_SECRET: ${{ secrets.PLICO_GOOGLE_CLIENT_SECRET }}
+        run: .\desktop\node_modules\.bin\tauri.cmd build --bundles nsis
+
+      - name: Rename Windows artifact to standard name
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $nsisDir = "target/release/bundle/nsis"
+          $setup = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) {
+            throw "Expected NSIS setup installer in $nsisDir."
+          }
+          $dest = Join-Path $nsisDir "Plico-$($env:RELEASE_VERSION)-windows-x64-setup.exe"
+          if ($setup.FullName -ne (Resolve-Path -LiteralPath $dest -ErrorAction SilentlyContinue)) {
+            Move-Item -LiteralPath $setup.FullName -Destination $dest -Force
+          }
+          Write-Host "Prepared Windows artifact: $dest"
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: target/release/bundle/nsis/Plico-${{ needs.prepare.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+  build-android:
+    name: Build signed Android APK
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: "21"
+          distribution: temurin
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK and NDK packages
+        shell: bash
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Stamp release version
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/release/set-version.mjs "$RELEASE_VERSION"
+
+      - name: Install frontend dependencies for rich editor assets
+        run: npm --prefix desktop ci
+
+      - name: Configure Android release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD repository secrets before releasing." >&2
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/plico-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          test "$(stat -c%s "$keystore")" -ge 1024 || { echo "The Android release keystore looks invalid." >&2; exit 1; }
+          echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+
+      - name: Install Rust and Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Test shared Rust core
+        run: cargo test -p plico-core --locked
+
+      - name: Build Rust core for Android (arm64-v8a)
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$toolchain/aarch64-linux-android26-clang"
+          archiver="$toolchain/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          export CC_aarch64_linux_android="$clang"
+          export AR_aarch64_linux_android="$archiver"
+          cargo build -p plico-core --locked --release --target aarch64-linux-android
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libplico_core.so android/app/src/main/jniLibs/arm64-v8a/libplico_core.so
+          "$toolchain/llvm-strip" --strip-unneeded android/app/src/main/jniLibs/arm64-v8a/libplico_core.so
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build signed release APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -PrequireReleaseSigning=true \
+            "-PappVersion=$PLICO_RELEASE_VERSION" \
+            "-PversionCode=$PLICO_RELEASE_VERSION_CODE"
+          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/Plico-${PLICO_RELEASE_VERSION}-android-universal.apk"
+
+      - name: Verify Android release signing certificate
+        shell: bash
+        run: |
+          apk="android/app/build/outputs/apk/release/Plico-${PLICO_RELEASE_VERSION}-android-universal.apk"
+          expected=4c11ea22cee8b34e71274fdcc77a12ea0e002e2e152e05307a56be4a55b7d465
+          signer="$($ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          if [[ "$signer" != "$expected" ]]; then
+            echo "Android APK is not signed with the expected release certificate." >&2
+            exit 1
+          fi
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-apk
+          path: android/app/build/outputs/apk/release/Plico-${{ needs.prepare.outputs.version }}-android-universal.apk
+          if-no-files-found: error
+
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/plico-release.jks"
+
+  release:
+    name: Publish GitHub release and commit version bump
+    needs: [prepare, build-windows, build-android]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify artifacts and generate SHA-256 checksums
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          WIN="Plico-${VERSION}-windows-x64-setup.exe"
+          APK="Plico-${VERSION}-android-universal.apk"
+          test -s "$WIN"
+          test -s "$APK"
+          test "$(od -An -tx1 -N2 "$WIN" | tr -d ' \n')" = "4d5a"
+          test "$(od -An -tx1 -N2 "$APK" | tr -d ' \n')" = "504b"
+          ls -lh
+          sha256sum Plico-* > checksums-sha256.txt
+          sha256sum -c checksums-sha256.txt
+          cat checksums-sha256.txt
+
+      - name: Sign checksums with Ed25519 (optional)
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/release/sign-checksums.mjs release-assets/checksums-sha256.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
+      - name: Create and push tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$RELEASE_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/${RELEASE_TAG}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: release-assets/*
+
+      - name: Stamp and commit version files back to main
+        if: github.ref == 'refs/heads/release'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          node scripts/release/set-version.mjs "$RELEASE_VERSION"
+          git add -u
+          if git diff --cached --quiet; then
+            echo "No version file changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(release): ${RELEASE_TAG} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main

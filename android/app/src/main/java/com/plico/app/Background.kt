@@ -63,15 +63,31 @@ object Reminders {
         if(Build.VERSION.SDK_INT<31 || alarm.canScheduleExactAlarms()) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,time,pending)
         else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,time,pending)
     }
-    fun deliver(context: Context) {
+    fun createChannel(context: Context) {
         val manager=context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("reminders","Todo reminders",NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel("reminders","Todo reminders",NotificationManager.IMPORTANCE_HIGH).apply {
+            description="Alerts for scheduled Plico todos"
+        })
+    }
+    fun sendTest(context: Context): Boolean {
+        createChannel(context)
+        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return false
+        val manager=context.getSystemService(NotificationManager::class.java)
+        val open=PendingIntent.getActivity(context,999,Intent(context,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        manager.notify(999,NotificationCompat.Builder(context,"reminders")
+            .setSmallIcon(R.drawable.plico_adaptive_monochrome).setContentTitle("Reminders are ready")
+            .setContentText("You'll see Plico todo alerts here.").setContentIntent(open).setAutoCancel(true).build())
+        return true
+    }
+    fun deliver(context: Context) {
+        createChannel(context)
+        val manager=context.getSystemService(NotificationManager::class.java)
         if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return
         val due=(Core.call(context,"due") as JSONArray).items()
         for(item in due) {
             val open=PendingIntent.getActivity(context,item.id.hashCode(),Intent(context,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             manager.notify(item.id.hashCode(),NotificationCompat.Builder(context,"reminders")
-                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(item.displayTitle)
+                .setSmallIcon(R.drawable.plico_adaptive_monochrome).setContentTitle(item.displayTitle)
                 .setContentText("Plico reminder").setContentIntent(open).setAutoCancel(true).build())
         }
         schedule(context)

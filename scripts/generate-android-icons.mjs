@@ -7,9 +7,9 @@ const source = path.join(root, "desktop/node_modules/@phosphor-icons/core");
 const destination = path.join(root, "android/app/src/main/res/drawable");
 const icons = [
   "archive","arrow-left","arrow-clockwise","arrow-counter-clockwise","book-open-text","caret-right",
-  "check-square","clock","dots-three","download-simple","file-text","folder",
-  "folder-plus","gear","list-bullets","list-checks","magnifying-glass","paperclip","plus",
-  "sidebar-simple","square","star","text-aa","text-align-left","text-b","text-italic","trash","x","bell",
+  "check-square","clock","code","dots-three","download-simple","file-text","folder",
+  "folder-plus","gear","github-logo","globe","envelope-simple","list-bullets","list-checks","magnifying-glass","monitor","moon","paperclip","plus",
+  "quotes","sidebar-simple","shield-check","square","rows","columns","sun","table","minus","star","text-aa","text-align-left","text-b","text-h","text-italic","text-strikethrough","trash","upload-simple","x","bell",
 ];
 await mkdir(destination,{recursive:true});
 

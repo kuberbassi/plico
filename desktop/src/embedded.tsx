@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {RichEditor, type EditorServices, type RichEditorApi, type EditorAction} from "./RichEditor";
+import "./fonts.css";
 import "./embedded.css";
 
 type NativeBridge = {
@@ -15,12 +16,16 @@ type NativeBridge = {
   report: (message: string) => void;
   focusChanged: (focused: boolean) => void;
   rendered: () => void;
+  tableChanged?: (active:boolean)=>void;
+  marksChanged?: (marksJson:string)=>void;
+  selectionChanged?: (hasSelection:boolean)=>void;
 };
 type EmbeddedApi = {
-  receive: (markdown: string, dark: boolean) => void;
+  receive: (markdown: string, dark: boolean, docId?: string) => void;
   insertAttachment: (name: string, mime: string, label: string) => void;
   command: (action: EditorAction) => void;
   toolbarVisible: (visible: boolean) => void;
+  flush: () => void;
 };
 declare global {
   interface Window { PlicoNative?: NativeBridge; plicoEditor?: EmbeddedApi }
@@ -41,18 +46,27 @@ const services:EditorServices={
 };
 
 function EmbeddedEditor() {
-  const [documentState,setDocumentState]=useState({value:"",revision:0});
+  const [documentState,setDocumentState]=useState({docId:"__init__",value:"",revision:0});
   const [editorReady,setEditorReady]=useState(false);
   const editorApi=useRef<RichEditorApi|null>(null);
   useEffect(()=>{
     window.plicoEditor={
-      receive:(markdown,dark)=>{
+      receive:(markdown,dark,docId)=>{
         document.documentElement.classList.toggle("dark",dark);
-        setDocumentState(previous=>({value:markdown,revision:previous.revision+1}));
+        setDocumentState(previous=>{
+          const nextId=docId??previous.docId;
+          if(nextId!==previous.docId){
+            // Switching notes: flush previous, then remount RichEditor with clean undo history & scroll.
+            editorApi.current?.flush();
+            return {docId:nextId,value:markdown,revision:previous.revision+1};
+          }
+          return {docId:nextId,value:markdown,revision:previous.revision+1};
+        });
       },
       insertAttachment:(name,mime,label)=>editorApi.current?.insertAttachment(name,mime,label),
       command:action=>editorApi.current?.command(action),
       toolbarVisible:visible=>document.documentElement.classList.toggle("native-toolbar",visible),
+      flush:()=>editorApi.current?.flush(),
     };
     bridge?.ready();
     return()=>{delete window.plicoEditor;};
@@ -63,9 +77,9 @@ function EmbeddedEditor() {
     const first=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>bridge?.rendered?.());});
     return()=>{cancelAnimationFrame(first);if(second!==undefined)cancelAnimationFrame(second);};
   },[editorReady,documentState.revision]);
-  return <RichEditor value={documentState.value} services={services} onChange={markdown=>{
+  return <RichEditor key={documentState.docId} value={documentState.value} services={services} onChange={markdown=>{
     setDocumentState(previous=>({...previous,value:markdown}));bridge?.changed(markdown);
-  }} onReady={api=>{editorApi.current=api;setEditorReady(true);}} onFocusChange={focused=>bridge?.focusChanged?.(focused)} onReformat={()=>bridge?.reformat()}/>;
+  }} onReady={api=>{editorApi.current=api;setEditorReady(true);}} onFocusChange={focused=>bridge?.focusChanged?.(focused)} onTableChange={active=>bridge?.tableChanged?.(active)} onMarksChange={marks=>bridge?.marksChanged?.(JSON.stringify(marks))} onSelectionActiveChange={active=>bridge?.selectionChanged?.(active)} onReformat={()=>bridge?.reformat()}/>;
 }
 
 createRoot(document.getElementById("root")!).render(<EmbeddedEditor/>);

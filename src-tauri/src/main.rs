@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod updater;
+
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
@@ -45,7 +47,7 @@ fn now_ms() -> i64 {
 }
 
 #[tauri::command]
-async fn core_call(state: State<'_, AppState>, request: Value) -> Result<Value, String> {
+async fn core_call(state: State<'_, AppState>, mut request: Value) -> Result<Value, String> {
     let root = state.root.clone();
     let op = request["op"].as_str().unwrap_or("").to_owned();
     let affects_deadline = op == "sync"
@@ -62,7 +64,17 @@ async fn core_call(state: State<'_, AppState>, request: Value) -> Result<Value, 
             ]
             .iter()
             .any(|field| request["args"]["patch"].get(*field).is_some()));
-    let response = tauri::async_runtime::spawn_blocking(move || dispatch(&root, request))
+    let packaged_client = option_env!("PLICO_GOOGLE_CLIENT_ID").filter(|value| !value.is_empty());
+    if op == "drive_connect" {
+        // Desktop OAuth clients are compiled into the installed app; existing
+        // connected accounts retain the credentials associated with their tokens.
+        request["args"] = if let Some(client_id) = packaged_client {
+            json!({"clientId":client_id,"clientSecret":option_env!("PLICO_GOOGLE_CLIENT_SECRET").unwrap_or("")})
+        } else {
+            json!({})
+        };
+    }
+    let mut response = tauri::async_runtime::spawn_blocking(move || dispatch(&root, request))
         .await
         .map_err(|error| error.to_string())?;
     if response["ok"] == true {
@@ -70,6 +82,9 @@ async fn core_call(state: State<'_, AppState>, request: Value) -> Result<Value, 
             let _ = state.reminder_wake.try_send(());
         }
         if op == "settings" {
+            if packaged_client.is_some() {
+                response["value"]["driveOAuthConfigured"] = json!(true);
+            }
             let connected = response["value"]["driveConnected"] == true;
             if state.drive_connected.swap(connected, Ordering::Relaxed) != connected {
                 let _ = state.sync_wake.try_send(());
@@ -132,8 +147,8 @@ fn apply_chrome(window: &WebviewWindow) {
     let dark = window
         .theme()
         .is_ok_and(|theme| theme == tauri::Theme::Dark);
-    let caption: u32 = if dark { 0x002c1f17 } else { 0x00f5f0ed };
-    let text: u32 = if dark { 0x00fdf6f2 } else { 0x003a2315 };
+    let caption: u32 = if dark { 0x001e1b1b } else { 0x00f5f0ed };
+    let text: u32 = if dark { 0x00efefef } else { 0x003a2315 };
     let dark_mode: i32 = i32::from(dark);
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
@@ -146,6 +161,20 @@ fn apply_chrome(window: &WebviewWindow) {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as _, 4);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as _, 4);
         }
+    }
+}
+
+#[tauri::command]
+fn set_window_theme(app: AppHandle, theme: String) {
+    if let Some(window) = app.get_webview_window("main") {
+        let next = match theme.as_str() {
+            "dark" => Some(tauri::Theme::Dark),
+            "light" => Some(tauri::Theme::Light),
+            _ => None,
+        };
+        let _ = window.set_theme(next);
+        #[cfg(windows)]
+        apply_chrome(&window);
     }
 }
 
@@ -242,6 +271,54 @@ fn quit_plico(app: AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<updater::UpdateInfo, String> {
+    let version = app.package_info().version.to_string();
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    updater::check_for_update(&http, &version).await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    info: updater::UpdateInfo,
+) -> Result<(), String> {
+    let version = app.package_info().version.to_string();
+    if !updater::is_newer_version(&version, &info.latest_version) {
+        return Err("Already up to date".into());
+    }
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let installer = updater::download_installer(&app, &data_dir, &info, &version).await?;
+    updater::spawn_installer(&installer)?;
+    let exit_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        exit_handle.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("mailto:")) {
+        return Err("Only https:// and mailto: links are allowed".into());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(windows)]
 fn toast(title: &str) -> windows::core::Result<()> {
     use windows::{
@@ -291,6 +368,9 @@ fn main() {
             let root = std::env::var_os("PLICO_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_data_dir()?);
+            if let Ok(data_dir) = app.path().app_data_dir() {
+                updater::cleanup_updates_dir(&data_dir);
+            }
             plico_core::Store::open(&root).map_err(|error| error.to_string())?;
             let (reminder_wake, reminder_receiver) = mpsc::sync_channel(1);
             let (sync_wake, sync_receiver) = mpsc::sync_channel(1);
@@ -430,7 +510,12 @@ fn main() {
             startup_enabled,
             set_startup,
             release_hidden_window,
-            quit_plico
+            quit_plico,
+            set_window_theme,
+            app_version,
+            check_for_update,
+            download_and_install_update,
+            open_external_url
         ])
         .build(tauri::generate_context!())
         .expect("Unable to launch Plico");

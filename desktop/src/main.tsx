@@ -2,21 +2,25 @@ import {useEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode, ty
 import {motion, LayoutGroup, MotionConfig} from "motion/react";
 import {FloatingPanel,type PopupAnchor} from "./FloatingPanel";
 import {DateTimeField,SelectField} from "./ReminderFields";
+import {NotePreview} from "./NotePreview";
 import {ContextMenu,pasteFromClipboard,type ContextAction} from "./ContextMenu";
+import {DesktopUpdateCard} from "./DesktopUpdateCard";
 import {createRoot} from "react-dom/client";
 import {invoke} from "@tauri-apps/api/core";
 import {listen} from "@tauri-apps/api/event";
 import {openUrl} from "@tauri-apps/plugin-opener";
 import {
   Archive as ArchiveBox, ArrowLeft, ArrowSquareOut, Bell, BookOpenText, CaretDown, CaretRight,
-  CheckCircle, CheckSquare, Clock, Cloud, DotsThree, DownloadSimple, FileText, Folder,
-  FolderPlus, Gear, ListChecks, MagnifyingGlass, Plus, SidebarSimple, Star, TextAlignLeft,
-  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Monitor,
+  CheckCircle, CheckSquare, Clock, Cloud, DotsThree, DownloadSimple, EnvelopeSimple, FileText, Folder,
+  FolderPlus, Gear, GithubLogo, Globe, ListChecks, MagnifyingGlass, Plus, ShieldCheck, SidebarSimple, Star, TextAlignLeft,
+  TextAa, Trash, UploadSimple, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Monitor, Sun, Moon,
 } from "@phosphor-icons/react";
 import type {EditorServices} from "./RichEditor";
 const RichEditor=lazy(()=>import("./RichEditor").then(module=>({default:module.RichEditor})));
+import "./fonts.css";
 import "./style.css";
 import "./editor.css";
+import "./theme.css";
 
 type Kind = "note" | "todo" | "folder";
 type Item = {
@@ -26,8 +30,9 @@ type Item = {
   repeatMinutes: number | null; repeatUntil: number | null; createdAt: number;
   updatedAt: number; openedAt: number | null; deleted?: boolean; trashedAt?: number | null;
 };
-type SettingsData = {geminiConfigured: boolean; geminiModel: string; driveConnected: boolean; lastSync: string | null};
-type ModalState = {kind: "settings" | "folder"} | {kind: "reminder" | "move" | "delete"; id: string} |
+type ThemeMode = "system" | "light" | "dark";
+type SettingsData = {geminiConfigured: boolean; geminiModel: string; driveConnected: boolean; driveOAuthConfigured?:boolean; lastSync: string | null};
+type ModalState = {kind: "settings" | "folder"} | {kind: "reminder" | "move" | "delete" | "rename"; id: string} |
   {kind: "revision"; id: string; original: string; proposed: string};
 type MenuState = {kind: "add" | "item" | "ai"; id?: string; anchor:PopupAnchor};
 
@@ -41,12 +46,6 @@ const titleOf = (item:Item) => item.title.trim() || `Untitled ${item.kind}`;
 const shortDate=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric"});
 const dateLabel = (ms:number) => shortDate.format(ms);
 const countLabel=(count:number,singular:string)=>`${count} ${singular}${count===1?"":"s"}`;
-const noteExcerpt=(body:string)=>body
-  .replace(/!\[[^\]]*\]\([^)]+\)/g,"Image")
-  .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
-  .replace(/^:::[^\n]*$/gm,"")
-  .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|>\s*)/gm,"")
-  .replace(/[*_`~]/g,"").replace(/\s+/g," ").trim().slice(0,180)||"Empty note";
 const formatDateTime = (ms:number) => {
   const date = new Date(ms);
   return new Date(ms-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
@@ -77,11 +76,26 @@ function App() {
   const [query,setQuery] = useState("");
   const [results,setResults] = useState<Item[]>([]);
   const [settings,setSettings] = useState<SettingsData|null>(null);
+  const [updateReady,setUpdateReady] = useState(false);
   const [modal,setModal] = useState<ModalState|null>(null);
   const [menu,setMenu] = useState<MenuState|null>(null);
   const [context,setContext]=useState<{x:number;y:number;actions:ContextAction[]}|null>(null);
   const [notice,setNotice] = useState("");
   const [showNav,setShowNav] = useState(()=>localStorage.getItem("plico-rail")!=="compact");
+  const [themeMode,setThemeMode] = useState<ThemeMode>(()=>{const saved=localStorage.getItem("plico-theme");return saved==="light"||saved==="dark"?saved:"system";});
+  const [systemDark,setSystemDark] = useState(()=>window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const effectiveTheme = themeMode==="system"?(systemDark?"dark":"light"):themeMode;
+  useEffect(()=>{
+    const media=window.matchMedia("(prefers-color-scheme: dark)");
+    const listener=(event:MediaQueryListEvent)=>setSystemDark(event.matches);
+    media.addEventListener("change",listener);
+    return()=>media.removeEventListener("change",listener);
+  },[]);
+  useEffect(()=>{
+    if(themeMode==="system"){delete document.documentElement.dataset.theme;localStorage.removeItem("plico-theme");}
+    else{document.documentElement.dataset.theme=themeMode;localStorage.setItem("plico-theme",themeMode);}
+    void invoke("set_window_theme",{theme:themeMode}).catch(()=>{});
+  },[themeMode]);
   const [syncing,setSyncing] = useState(false);
   const [aiBusy,setAiBusy] = useState<string|null>(null);
   const [focusTodo,setFocusTodo] = useState<string|null>(null);
@@ -141,6 +155,25 @@ function App() {
     });
     const quit=listen("workspace-quit",async()=>{await flushEdits();await invoke("quit_plico").catch(report);});
     return()=>{document.removeEventListener("visibilitychange",visibility);reminder.then(stop=>stop());changed.then(stop=>stop());hidden.then(stop=>stop());quit.then(stop=>stop());};
+  },[]);
+  useEffect(()=>{
+    const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+    const LAST_CHECK_KEY = "plico-last-update-check-ms";
+    const run = async () => {
+      if (document.hidden) return;
+      const last = Number(localStorage.getItem(LAST_CHECK_KEY) || "0");
+      if (last && Date.now() - last < CHECK_INTERVAL_MS) return;
+      try {
+        const res = await invoke<{updateAvailable:boolean}>("check_for_update");
+        localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+        setUpdateReady(res.updateAvailable);
+      } catch {
+        // Silent background check: ignore offline or unpublished releases.
+      }
+    };
+    const first = setTimeout(()=>{void run();}, 10_000);
+    const interval = setInterval(()=>{void run();}, CHECK_INTERVAL_MS);
+    return()=>{clearTimeout(first);clearInterval(interval);};
   },[]);
   useEffect(()=>{
     if(!notice)return;
@@ -325,7 +358,7 @@ function App() {
               <button className="icon todo-delete" aria-label={`Delete ${titleOf(item)}`} title="Delete todo" onClick={()=>{update(item.id,{deleted:true});setNotice("Todo deleted");}}><Trash size={18}/></button>
               <button className="icon row-options" aria-label="Todo options" onClick={event=>openMenu("item",event,item.id)}><DotsThree size={23}/></button>
             </motion.div>:<motion.div layoutId={"entry-"+item.id} layout="position" whileHover={{y:-3}} whileTap={{scale:.96}} transition={{type:"spring",stiffness:360,damping:26}} key={item.id} className="stack-row note-row note-card" onContextMenu={event=>itemContext(event,item.id)}>
-              <button className="note-open" onClick={()=>item.kind==="folder"?changeView(item.id):select(item)} disabled={!!item.trashedAt}><span className="note-card-icon">{item.kind==="folder"?<Folder size={23} weight="duotone"/>:<FileText size={23} weight="duotone"/>}</span><strong>{titleOf(item)}</strong><span className="note-excerpt">{noteExcerpt(item.body)}</span></button>
+              <button className="note-open" onClick={()=>item.kind==="folder"?changeView(item.id):select(item)} disabled={!!item.trashedAt}><span className="note-card-icon">{item.kind==="folder"?<Folder size={23} weight="duotone"/>:<FileText size={23} weight="duotone"/>}</span><strong>{titleOf(item)}</strong><NotePreview body={item.body}/></button>
               {item.favorite&&<Star size={16} weight="fill" className="row-star"/>}
               <span className="row-date">{item.trashedAt?Math.max(0,Math.ceil((item.trashedAt+15*86400000-Date.now())/86400000))+" days left":dateLabel(item.updatedAt)}</span>
               <button className="icon row-options" aria-label="Item options" onClick={event=>openMenu("item",event,item.id)}><DotsThree size={23}/></button>
@@ -337,7 +370,7 @@ function App() {
   const canAdd=view!=="archive"&&view!=="bin"&&!query;
   return <MotionConfig reducedMotion="user"><LayoutGroup><main className={"app "+(!showNav?"nav-compact":"")} onContextMenu={workspaceContext}>
     <aside className="sidebar">
-      <button className="brand" title="All items" onClick={()=>changeView("all")}><img src="./plico.png" alt="Plico" width="34" height="34"/><strong>plico</strong></button>
+      <button className="brand" title="All items" onClick={()=>changeView("all")}><img src="./plico-mark.svg" alt="Plico" width="34" height="34"/><span className="brand-text"><strong>Plico<span className="brand-dot">.</span></strong><span className="brand-tagline">Notes. Todos. Clarity.</span></span></button>
       <div className="sidebar-search">
         <button className="search-icon" aria-label="Search" title="Search (Ctrl K)" onClick={()=>{setShowNav(true);requestAnimationFrame(()=>search.current?.focus());}}><MagnifyingGlass size={19}/></button>
         <input ref={search} aria-label="Search notes and todos" placeholder="Search" value={query} onChange={event=>{setQuery(event.target.value);setSelected(null);}}/>
@@ -348,16 +381,18 @@ function App() {
         <button key={id} className={"nav-row "+(view===id&&!query?"active":"")} title={label} aria-label={label} onClick={()=>changeView(id)}>
           {view===id&&!query&&<motion.span layoutId="nav-selection" className="nav-selection" transition={{type:"spring",stiffness:420,damping:32}}/>}<Icon size={19}/><span>{label}</span>
           {id==="todos"&&<small>{items.filter(item=>item.kind==="todo"&&!item.archived&&!item.completed).length}</small>}
+          {view===id&&!query&&<span className="nav-active-dot" aria-hidden="true"/>}
         </button>
       )}</nav>
       <div className="folder-heading"><span>Folders</span><button className="icon small" title="New folder" onClick={()=>setModal({kind:"folder"})}><FolderPlus size={17}/></button></div>
       <div className="folder-tree">{renderFolders(null)}</div>
       <div className="sidebar-bottom">
-        <button className="nav-row" title="Settings" aria-label="Settings" onClick={()=>setModal({kind:"settings"})}><Gear size={19}/><span>Settings</span></button>
+        <button className="nav-row" title="Settings" aria-label="Settings" onClick={()=>setModal({kind:"settings"})}><Gear size={19}/><span>Settings</span>{updateReady&&<span className="update-dot" aria-label="Update available"/>}</button>
         <div className="status"><span className="status-dot"/>{settings?.driveConnected?(syncing?"Syncing…":"Drive connected"):"Stored on this device"}</div>
       </div>
     </aside>
     <section className="workspace">
+      <div className="workspace-grain" aria-hidden="true"/>
       <header className="topbar">
         <button className="icon" title={showNav?"Compact sidebar":"Expand sidebar"} aria-label="Toggle sidebar" aria-pressed={!showNav} onClick={()=>setShowNav(value=>!value)}><SidebarSimple size={21}/></button>
         {activeItem?<><button className="breadcrumb-button" onClick={()=>setSelected(null)}><ArrowLeft size={16}/>{viewLabel}</button><CaretRight size={13}/><span className="breadcrumb-current">{titleOf(activeItem)}</span></>:<span className="breadcrumb-current">{viewLabel}</span>}
@@ -369,6 +404,7 @@ function App() {
             <button className="icon" title="More actions" onClick={event=>openMenu("item",event,activeItem.id)}><DotsThree size={23}/></button>
           </>}
           {!activeItem&&currentFolder&&<button className="icon" title="Folder options" onClick={event=>openMenu("item",event,currentFolder.id)}><DotsThree size={23}/></button>}
+          <button className="icon theme-toggle" title={effectiveTheme==="dark"?"Switch to light mode":"Switch to dark mode"} aria-label={effectiveTheme==="dark"?"Switch to light mode":"Switch to dark mode"} onClick={()=>setThemeMode(effectiveTheme==="dark"?"light":"dark")}>{effectiveTheme==="dark"?<Sun size={20}/>:<Moon size={20}/>}</button>
         </div>
       </header>
       <div className="workspace-scroll">
@@ -430,12 +466,13 @@ function App() {
         {menu.kind==="item"&&menuItem&&!menuItem.trashedAt&&<>
           {menuItem.kind==="note"&&<button onClick={()=>select(menuItem)}><FileText size={18}/>Open note</button>}
           {menuItem.kind==="todo"&&<button onClick={()=>select(menuItem)}><FileText size={18}/>Open details</button>}
-          {menuItem.kind==="folder"&&<button onClick={()=>{select(menuItem);setFocusTitle(true);}}><TextAa size={18}/>Rename</button>}
+          {menuItem.kind==="folder"&&<button onClick={()=>{setMenu(null);setModal({kind:"rename",id:menuItem.id});}}><TextAa size={18}/>Rename</button>}
           {menuItem.kind==="todo"&&<button onClick={()=>{setModal({kind:"reminder",id:menuItem.id});setMenu(null);}}><Bell size={18}/>Reminder</button>}
           <button onClick={()=>{update(menuItem.id,{favorite:!menuItem.favorite});setMenu(null);}}><Star size={18}/>{menuItem.favorite?"Remove favourite":"Favourite"}</button>
           <button onClick={()=>{setModal({kind:"move",id:menuItem.id});setMenu(null);}}><Folder size={18}/>Move to folder</button>
           <button onClick={()=>{update(menuItem.id,{archived:!menuItem.archived});if(selected===menuItem.id)setSelected(null);setMenu(null);}}><ArchiveBox size={18}/>{menuItem.archived?"Restore":"Archive"}</button>
-          {menuItem.kind!=="folder"&&<button onClick={()=>{download(titleOf(menuItem).replace(/[<>:"/\\|?*]/g,"-")+".md",new Blob([menuItem.body],{type:"text/markdown"}));setMenu(null);}}><DownloadSimple size={18}/>Export Markdown</button>}
+          {menuItem.kind!=="folder"&&<button onClick={()=>{const md=formatMarkdownDoc(titleOf(menuItem),menuItem.body);void navigator.clipboard.writeText(md).then(()=>setNotice("Copied Markdown to clipboard")).catch(report);setMenu(null);}}><Copy size={18}/>Copy all</button>}
+          {menuItem.kind!=="folder"&&<button onClick={()=>{const md=formatMarkdownDoc(titleOf(menuItem),menuItem.body);download(safeMdFilename(titleOf(menuItem))+".md",new Blob([md],{type:"text/markdown;charset=utf-8"}));setNotice("Exported Markdown");setMenu(null);}}><DownloadSimple size={18}/>Export Markdown</button>}
           <button className="danger" onClick={()=>{setModal({kind:"delete",id:menuItem.id});setMenu(null);}}><Trash size={18}/>Delete</button>
         </>}
         {menu.kind==="ai"&&menuItem&&<>
@@ -448,22 +485,23 @@ function App() {
     {notice&&<div className="toast">{notice}<button className="icon small" aria-label="Dismiss" onClick={()=>setNotice("")}><X size={17}/></button></div>}
     {modal&&<div className="modal-backdrop" onClick={()=>setModal(null)}><div className={"modal "+(modal.kind==="revision"?"wide":"")} role="dialog" aria-modal="true" onClick={event=>event.stopPropagation()}>
       <button className="modal-close icon" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={21}/></button>
-      {modal.kind==="settings"&&<SettingsDialog settings={settings} sync={sync} syncing={syncing} refresh={refresh} report={report}/>}
-      {modal.kind==="folder"&&<FolderDialog onCreate={name=>create("folder",name)}/>}
+      {modal.kind==="settings"&&<SettingsDialog settings={settings} themeMode={themeMode} setThemeMode={setThemeMode} sync={sync} syncing={syncing} refresh={refresh} report={report}/>}
+      {modal.kind==="folder"&&<FolderDialog onSave={name=>create("folder",name)}/>}
+      {modal.kind==="rename"&&modalItem&&<FolderDialog initial={modalItem.title} onSave={name=>{update(modalItem.id,{title:name});setModal(null);}}/>}
       {modal.kind==="reminder"&&modalItem&&<ReminderDialog item={modalItem} onSave={patch=>{update(modalItem.id,patch);setModal(null);}}/>}
-      {modal.kind==="move"&&modalItem&&<><h2>Move to folder</h2><button className="move-row" onClick={()=>{update(modalItem.id,{folderId:null});setModal(null);}}>Personal</button>
-        {folders.filter(folder=>folder.id!==modalItem.id).map(folder=><button className="move-row" key={folder.id} onClick={()=>{update(modalItem.id,{folderId:folder.id});setModal(null);}}><Folder size={17}/>{titleOf(folder)}</button>)}</>}
+      {modal.kind==="move"&&modalItem&&(()=>{const excluded=new Set([modalItem.id]);const queue=[modalItem.id];while(queue.length){const id=queue.shift()!;for(const f of folders){if(f.folderId===id&&!excluded.has(f.id)){excluded.add(f.id);queue.push(f.id);}}}return <><h2>Move to folder</h2><button className="move-row" onClick={()=>{update(modalItem.id,{folderId:null});setModal(null);}}>Personal</button>
+        {folders.filter(folder=>!excluded.has(folder.id)).map(folder=><button className="move-row" key={folder.id} onClick={()=>{update(modalItem.id,{folderId:folder.id});setModal(null);}}><Folder size={17}/>{titleOf(folder)}</button>)}</>;})()}
       {modal.kind==="delete"&&modalItem&&<><h2>{modalItem.trashedAt?"Delete permanently?":modalItem.kind==="note"?"Move note to bin?":`Delete ${modalItem.kind}?`}</h2><p>{titleOf(modalItem)}</p>{modalItem.kind==="note"&&!modalItem.trashedAt&&<p>You can restore this note for 15 days.</p>}<div className="modal-buttons"><button className="tonal" onClick={()=>setModal(null)}>Cancel</button><button className="primary danger-fill" onClick={()=>{update(modalItem.id,modalItem.kind==="note"&&!modalItem.trashedAt?{trashedAt:Date.now()}:{deleted:true});if(selected===modalItem.id)setSelected(null);setModal(null);}}>{modalItem.kind==="note"&&!modalItem.trashedAt?"Move to bin":"Delete"}</button></div></>}
       {modal.kind==="revision"&&modalItem&&<><h2>Review reformatting</h2><p>Review the revised text before applying it.</p><div className="revision-preview"><Suspense fallback={<div className="editor-loading"/>}><RichEditor value={modal.proposed} onChange={proposed=>setModal({...modal,proposed})} services={services}/></Suspense></div><div className="modal-buttons"><button className="tonal" onClick={()=>setModal(null)}>Discard</button><button className="primary" onClick={()=>{if(modal.original!==modalItem.body&&!window.confirm("The note changed while reformatting. Replace its current content?"))return;update(modal.id,{body:modal.proposed});setModal(null);}}>Apply revision</button></div></>}
     </div></div>}
   </main></LayoutGroup></MotionConfig>;
 }
 
-function FolderDialog({onCreate}:{onCreate:(name:string)=>void}) {
-  const [name,setName]=useState("");
-  return <form onSubmit={event=>{event.preventDefault();if(name.trim())onCreate(name.trim());}}>
-    <h2>New folder</h2><label>Folder name<input autoFocus value={name} placeholder="Personal" onChange={event=>setName(event.target.value)}/></label>
-    <button className="primary modal-submit" disabled={!name.trim()}>Create folder</button>
+function FolderDialog({onSave,initial}:{onSave:(name:string)=>void;initial?:string}) {
+  const [name,setName]=useState(initial??"");
+  return <form onSubmit={event=>{event.preventDefault();if(name.trim())onSave(name.trim());}}>
+    <h2>{initial===undefined?"New folder":"Rename folder"}</h2><label>Folder name<input autoFocus value={name} placeholder="Personal" onChange={event=>setName(event.target.value)}/></label>
+    <button className="primary modal-submit" disabled={!name.trim()}>{initial===undefined?"Create folder":"Rename"}</button>
   </form>;
 }
 
@@ -484,11 +522,29 @@ function ReminderDialog({item,onSave}:{item:Item;onSave:(patch:Partial<Item>)=>v
   </form>;
 }
 
-function SettingsDialog({settings,sync,refresh,report,syncing}:{settings:SettingsData|null;sync:()=>void;refresh:()=>Promise<void>;report:(error:unknown)=>void;syncing:boolean}) {
+function formatMarkdownDoc(title:string,body:string) {
+  const clean=body.replace(/\r\n/g,"\n").replace(/^:::[^\n]*\n?/gm,"").trim();
+  const heading=title.trim();
+  if(!heading)return clean;
+  if(/^#\s+/.test(clean))return clean;
+  return clean?`# ${heading}\n\n${clean}`:`# ${heading}`;
+}
+function safeMdFilename(title:string) {
+  return (title.trim()||"Untitled").replace(/[<>:"/\\|?*]+/g,"-").slice(0,80);
+}
+function formatBytes(bytes:number) {
+  if(bytes<1024)return `${bytes} B`;
+  if(bytes<1024*1024)return `${(bytes/1024).toFixed(1)} KB`;
+  return `${(bytes/(1024*1024)).toFixed(2)} MB`;
+}
+
+function SettingsDialog({settings,themeMode,setThemeMode,sync,refresh,report,syncing}:{settings:SettingsData|null;themeMode:ThemeMode;setThemeMode:(mode:ThemeMode)=>void;sync:()=>void;refresh:()=>Promise<void>;report:(error:unknown)=>void;syncing:boolean}) {
   const [key,setKey]=useState("");
-  const [model,setModel]=useState(settings?.geminiModel??"gemini-3.1-flash-lite");
-  const [client,setClient]=useState("");
-  const [secret,setSecret]=useState("");
+  const [backupNotice,setBackupNotice]=useState("");
+  const [driveHint,setDriveHint]=useState(false);
+  const [backupBusy,setBackupBusy]=useState(false);
+  const backupInput=useRef<HTMLInputElement>(null);
+
   const [startup,setStartup]=useState(false);
   const [startupReady,setStartupReady]=useState(false);
   useEffect(()=>{invoke<boolean>("startup_enabled").then(value=>{setStartup(value);setStartupReady(true);}).catch(report);},[]);
@@ -496,23 +552,94 @@ function SettingsDialog({settings,sync,refresh,report,syncing}:{settings:Setting
     try{setStartup(await invoke<boolean>("set_startup",{enabled:!startup}));}catch(error){report(error);}
   };
   async function connect(){
-    try{const url=await core<string>("drive_connect",{clientId:client,clientSecret:secret});await openUrl(url);}
+    try{const url=await core<string>("drive_connect");await openUrl(url);}
     catch(error){report(error);}
+  }
+  async function exportBackup(){
+    setBackupBusy(true);setBackupNotice("");setDriveHint(false);
+    try{
+      const res=await core<{data:string;rawBytes:number;compressedBytes:number;savedPercent:number}>("export_backup_compressed");
+      const binary=Uint8Array.from(atob(res.data),ch=>ch.charCodeAt(0));
+      const blob=new Blob([binary],{type:"application/gzip"});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement("a");
+      a.href=url;a.download=`plico-backup-${new Date().toISOString().slice(0,10)}.plico.gz`;
+      document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
+      setBackupNotice(`Exported ${formatBytes(res.compressedBytes)} (${res.savedPercent}% smaller than ${formatBytes(res.rawBytes)}). SHA-256 verified, secrets excluded.`);
+    }catch(error){report(error);}finally{setBackupBusy(false);}
+  }
+  async function importBackup(file:File){
+    setBackupBusy(true);setBackupNotice("");setDriveHint(false);
+    try{
+      const buf=new Uint8Array(await file.arrayBuffer());
+      const isGzip=buf.length>=2&&buf[0]===0x1f&&buf[1]===0x8b;
+      let payload:string;
+      if(isGzip){
+        let bin="";
+        for(let i=0;i<buf.length;i+=8192)bin+=String.fromCharCode(...buf.subarray(i,i+8192));
+        payload=btoa(bin);
+      }else{
+        payload=new TextDecoder("utf-8").decode(buf);
+      }
+      const res=await core<{importedItems:number;importedAttachments:number;driveWasConnected?:boolean;compressed?:boolean}>("import_backup",{data:payload});
+      await refresh();
+      setBackupNotice(`Merged ${res.importedItems} item${res.importedItems===1?"":"s"} and ${res.importedAttachments} attachment${res.importedAttachments===1?"":"s"}${res.compressed?" (compressed)":""}.`);
+      if(res.driveWasConnected&&!settings?.driveConnected)setDriveHint(true);
+    }catch(error){report(error);}finally{setBackupBusy(false);}
+  }
+  async function checkDatabase(){
+    setBackupBusy(true);setBackupNotice("");
+    try{
+      const res=await core<{ok:boolean;items:number;trashed:number;tombstones:number;attachments:number}>("integrity_check");
+      setBackupNotice(res.ok?`Healthy · ${res.items} active, ${res.trashed} in bin, ${res.tombstones} tombstones, ${res.attachments} files.`:`Integrity check reported an issue.`);
+    }catch(error){report(error);}finally{setBackupBusy(false);}
   }
   return <><h2>Settings</h2>
     <div className="settings-section">
-      <h3><Monitor size={20}/>Windows</h3>
-      <div className="setting-row"><div><strong>Launch at sign-in</strong><p>Start Plico quietly in the system tray.</p></div><button type="button" className="toggle-switch" role="switch" aria-label="Launch at sign-in" aria-checked={startup} disabled={!startupReady} onClick={toggleStartup}><span/></button></div>
-      <p>Closing the window keeps reminders and sync running in the tray. Use Quit Plico to exit.</p>
+      <div className="setting-section-title"><span className="settings-icon">{themeMode==="dark"?<Moon size={20}/>:themeMode==="light"?<Sun size={20}/>:<Monitor size={20}/>}</span><div><h3>Appearance</h3><p>Choose light, dark, or match Windows</p></div></div>
+      <div className="theme-segmented" role="group" aria-label="Appearance">
+        <button type="button" aria-pressed={themeMode==="light"} onClick={()=>setThemeMode("light")}><Sun size={16}/>Light</button>
+        <button type="button" aria-pressed={themeMode==="dark"} onClick={()=>setThemeMode("dark")}><Moon size={16}/>Dark</button>
+        <button type="button" aria-pressed={themeMode==="system"} onClick={()=>setThemeMode("system")}><Monitor size={16}/>System</button>
+      </div>
     </div>
-    <div className="settings-section"><h3><Cloud size={20}/>Google Drive</h3><p>Synchronise your workspace across devices.</p>
-      {settings?.driveConnected?<><p className="connected"><CheckCircle size={17}/>Connected {settings.lastSync&&`· ${new Date(Number(settings.lastSync)).toLocaleString()}`}</p><div className="modal-buttons"><button className="text-button" onClick={()=>core("drive_disconnect").then(refresh).catch(report)}>Disconnect</button><button className="tonal" onClick={sync} disabled={syncing}>{syncing?"Syncing…":"Sync now"}</button></div></>:
-        <><label>Google OAuth desktop client ID<input value={client} onChange={event=>setClient(event.target.value)} placeholder="Client ID"/></label><label>Client secret<input type="password" value={secret} onChange={event=>setSecret(event.target.value)}/></label><button className="tonal" disabled={!client} onClick={connect}>Connect Google Drive <ArrowSquareOut size={16}/></button></>}
+    <div className="settings-section settings-account">
+      <div className="setting-section-title"><span className="settings-icon"><Cloud size={21}/></span><div><h3>Google Drive</h3><p>{settings?.driveConnected?"Workspace sync connected":"Sync notes and todos across your devices"}</p></div></div>
+      {settings?.driveConnected?<div className="setting-actions"><button className="text-button" onClick={()=>core("drive_disconnect").then(refresh).catch(report)}>Disconnect</button><button className="tonal" onClick={sync} disabled={syncing}>{syncing?"Syncing...":"Sync now"}</button></div>:<button className="tonal connect-drive" disabled={!settings?.driveOAuthConfigured} onClick={connect}>Connect Google Drive <ArrowSquareOut size={16}/></button>}
+      {!settings?.driveConnected&&!settings?.driveOAuthConfigured&&<p className="setting-hint">Drive sign-in is available in configured builds.</p>}
     </div>
-    <div className="settings-section"><h3><TextAlignLeft size={20}/>Text reformatter</h3><p>Gemini processes your text when you request a revision.</p>
-      <label>API key<input type="password" value={key} placeholder={settings?.geminiConfigured?"Key saved":"Enter Gemini API key"} onChange={event=>setKey(event.target.value)}/></label>
-      <label>Model<input value={model} onChange={event=>setModel(event.target.value)}/></label>
-      <div className="modal-buttons">{settings?.geminiConfigured&&<button className="text-button" onClick={()=>core("gemini_config",{key:"",model}).then(refresh).catch(report)}>Remove key</button>}<button className="primary" onClick={()=>core("gemini_config",{...(key?{key}:{}),model}).then(()=>{setKey("");return refresh();}).catch(report)}>Save settings</button></div>
+    <div className="settings-section">
+      <div className="setting-section-title"><span className="settings-icon"><TextAlignLeft size={21}/></span><div><h3>Gemini</h3><p>Optional text reformatting and organisation</p></div></div>
+      <label>API key<input type="password" autoComplete="off" value={key} placeholder={settings?.geminiConfigured?"API key saved":"Enter Gemini API key"} onChange={event=>setKey(event.target.value)}/></label>
+      <div className="setting-actions">
+        <button type="button" className="text-button" onClick={()=>invoke("open_external_url",{url:"https://aistudio.google.com/apikey"}).catch(report)}>Get free API key <ArrowSquareOut size={14}/></button>
+        {settings?.geminiConfigured&&<button className="text-button" onClick={()=>core("gemini_config",{key:""}).then(refresh).catch(report)}>Remove key</button>}
+        <button className="primary" disabled={!key.trim()} onClick={()=>core("gemini_config",{key:key.trim()}).then(()=>{setKey("");return refresh();}).catch(report)}>Save key</button>
+      </div>
+    </div>
+    <div className="settings-section">
+      <div className="setting-section-title"><span className="settings-icon"><ShieldCheck size={20}/></span><div><h3>Backup &amp; storage</h3><p>Gzip-compressed, SHA-256 verified backups — API keys and tokens are never included</p></div></div>
+      <div className="setting-actions">
+        <button type="button" className="tonal" disabled={backupBusy} onClick={exportBackup}><DownloadSimple size={16}/>Export backup</button>
+        <button type="button" className="tonal" disabled={backupBusy} onClick={()=>backupInput.current?.click()}><UploadSimple size={16}/>Import backup</button>
+        <button type="button" className="text-button" disabled={backupBusy} onClick={checkDatabase}>Check database</button>
+      </div>
+      <input ref={backupInput} type="file" hidden accept=".gz,.plico,.json,application/gzip,application/json" onChange={event=>{const f=event.target.files?.[0];if(f)void importBackup(f);event.target.value="";}}/>
+      {backupNotice&&<p className="setting-hint">{backupNotice}</p>}
+      {driveHint&&!settings?.driveConnected&&<button type="button" className="tonal connect-drive" disabled={!settings?.driveOAuthConfigured} onClick={connect}>Reconnect Google Drive <ArrowSquareOut size={16}/></button>}
+    </div>
+    <div className="settings-section">
+      <div className="setting-section-title"><span className="settings-icon"><Monitor size={21}/></span><div><h3>Windows</h3><p>Keep Plico close</p></div></div>
+      <div className="setting-row"><div><strong>Launch at sign-in</strong><p>Start quietly in the system tray</p></div><button type="button" className="toggle-switch" role="switch" aria-label="Launch at sign-in" aria-checked={startup} disabled={!startupReady} onClick={toggleStartup}><span/></button></div>
+    </div>
+    <DesktopUpdateCard />
+    <div className="settings-section settings-credits">
+      <button type="button" className="credits-author" onClick={()=>invoke("open_external_url",{url:"https://kuberbassi.com"}).catch(report)}>© Kuber Bassi</button>
+      <div className="credits-links">
+        <button type="button" className="credits-icon" title="Plico website" aria-label="Plico website" onClick={()=>invoke("open_external_url",{url:"https://plico.kuberbassi.com"}).catch(report)}><Globe size={16}/></button>
+        <button type="button" className="credits-icon" title="GitHub repository" aria-label="GitHub repository" onClick={()=>invoke("open_external_url",{url:"https://github.com/kuberbassi/plico"}).catch(report)}><GithubLogo size={16}/></button>
+        <button type="button" className="credits-icon" title="Email Kuber Bassi" aria-label="Email Kuber Bassi" onClick={()=>invoke("open_external_url",{url:"mailto:me@kuberbassi.com"}).catch(report)}><EnvelopeSimple size={16}/></button>
+      </div>
     </div>
   </>;
 }

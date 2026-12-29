@@ -1,10 +1,13 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -16,6 +19,11 @@ mod online;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) static WRITES: Mutex<()> = Mutex::new(());
 const BIN_RETENTION_MS: i64 = 15 * 24 * 60 * 60 * 1000;
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_BACKUP_BYTES: usize = 25 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES: usize = 50 * 1024 * 1024;
+const BACKUP_FORMAT: &str = "plico-backup";
+const BACKUP_SCHEMA_VERSION: u32 = 1;
 const ACTIVE_TODO: &str = "json_extract(data,'$.kind')='todo' AND json_extract(data,'$.deleted')=0 AND json_extract(data,'$.archived')=0 AND json_extract(data,'$.completed')=0 AND json_extract(data,'$.reminderAt') IS NOT NULL";
 const TRASHED_NOTE: &str = "json_extract(data,'$.kind')='note' AND json_extract(data,'$.deleted')=0 AND json_extract(data,'$.trashedAt') IS NOT NULL";
 
@@ -110,16 +118,74 @@ impl Item {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+fn default_schema_version() -> u32 {
+    BACKUP_SCHEMA_VERSION
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("Invalid destination path")?;
+    let tmp = parent.join(format!(".{}.tmp", Uuid::new_v4()));
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub items: Vec<Item>,
     pub attachments: Vec<Attachment>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Attachment {
     name: String,
     data: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupPreferences {
+    #[serde(default)]
+    drive_was_connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gemini_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupBundle {
+    format: String,
+    schema_version: u32,
+    exported_at: i64,
+    sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preferences: Option<BackupPreferences>,
+    items: Vec<Item>,
+    attachments: Vec<Attachment>,
 }
 
 pub struct Store {
@@ -201,6 +267,10 @@ impl Store {
         db.busy_timeout(Duration::from_secs(10))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA wal_autocheckpoint=1000;
              CREATE TABLE IF NOT EXISTS items (
                  id TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL, revision TEXT NOT NULL
              );
@@ -541,11 +611,12 @@ impl Store {
 
     fn attachment_name(name: &str) -> Result<&str> {
         if name.is_empty()
+            || name.len() > 128
+            || name.starts_with('.')
             || !name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-            || name == "."
-            || name == ".."
+            || name.contains("..")
         {
             return Err("Invalid attachment name".into());
         }
@@ -567,34 +638,130 @@ impl Store {
             };
         let name = format!("{}.{}", Uuid::new_v4(), extension);
         let data = STANDARD.decode(require(args, "data")?)?;
-        fs::write(self.root.join("attachments").join(&name), data)?;
+        if data.len() > MAX_ATTACHMENT_BYTES {
+            return Err("Attachment exceeds 10 MB limit".into());
+        }
+        write_atomic(&self.root.join("attachments").join(&name), &data)?;
         Ok(name)
     }
 
     pub(crate) fn snapshot(&self) -> Result<Snapshot> {
+        let mut items = self.items()?;
+        items.sort_by(|a, b| a.id.cmp(&b.id));
         let mut attachments = Vec::new();
         for entry in fs::read_dir(self.root.join("attachments"))? {
             let entry = entry?;
-            if entry.file_type()?.is_file() {
-                attachments.push(Attachment {
-                    name: entry.file_name().to_string_lossy().into_owned(),
-                    data: STANDARD.encode(fs::read(entry.path())?),
-                });
+            if !entry.file_type()?.is_file() {
+                continue;
             }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if Self::attachment_name(&name).is_err() {
+                continue;
+            }
+            let bytes = fs::read(entry.path())?;
+            if bytes.len() > MAX_ATTACHMENT_BYTES {
+                continue;
+            }
+            attachments.push(Attachment {
+                name,
+                data: STANDARD.encode(bytes),
+            });
         }
+        attachments.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Snapshot {
-            items: self.items()?,
+            schema_version: BACKUP_SCHEMA_VERSION,
+            items,
             attachments,
         })
     }
 
-    pub(crate) fn merge(&mut self, snapshot: Snapshot) -> Result<()> {
+    fn repair_orphaned_folders(&mut self) -> Result<usize> {
+        let all = self.items()?;
+        let live_folders: HashMap<String, Option<String>> = all
+            .iter()
+            .filter(|i| i.kind == "folder" && !i.deleted)
+            .map(|i| (i.id.clone(), i.folder_id.clone()))
+            .collect();
+        let mut repairs: Vec<Item> = Vec::new();
+        for item in &all {
+            if item.deleted {
+                continue;
+            }
+            let Some(ref target_folder) = item.folder_id else {
+                continue;
+            };
+            // Check orphan (missing or deleted parent) OR cycle (concurrent offline cross-move)
+            let mut cursor = Some(target_folder.clone());
+            let mut seen = HashSet::new();
+            let mut needs_repair = false;
+            if item.kind == "folder" {
+                seen.insert(item.id.clone());
+            }
+            while let Some(current) = cursor {
+                if !seen.insert(current.clone()) {
+                    needs_repair = true;
+                    break;
+                }
+                match live_folders.get(&current) {
+                    Some(next) => cursor = next.clone(),
+                    None => {
+                        needs_repair = true;
+                        break;
+                    }
+                }
+            }
+            if needs_repair {
+                let mut fixed = item.clone();
+                fixed.folder_id = None;
+                let mut changed = vec!["folderId".to_owned()];
+                if fixed.kind == "folder" {
+                    fixed.folder_order = None;
+                    changed.push("folderOrder".to_owned());
+                }
+                fixed.touch(item, changed);
+                repairs.push(fixed);
+            }
+        }
+        if !repairs.is_empty() {
+            let tx = self.db.transaction()?;
+            for item in &repairs {
+                tx.execute(
+                    "INSERT INTO items VALUES (?1,?2,?3,?4)
+                     ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated=excluded.updated,revision=excluded.revision",
+                    params![item.id, serde_json::to_string(item)?, item.updated_at, item.revision],
+                )?;
+            }
+            tx.commit()?;
+        }
+        Ok(repairs.len())
+    }
+
+    pub(crate) fn merge(&mut self, snapshot: Snapshot) -> Result<(usize, usize)> {
+        if snapshot.schema_version > BACKUP_SCHEMA_VERSION {
+            return Err("Backup or sync snapshot requires a newer version of Plico".into());
+        }
+        // Validate every attachment before mutating SQLite so merge stays atomic/fail-closed.
+        let mut decoded_attachments: Vec<(String, Vec<u8>)> = Vec::with_capacity(snapshot.attachments.len());
+        for attachment in snapshot.attachments {
+            let name = Self::attachment_name(&attachment.name)?.to_owned();
+            let bytes = STANDARD.decode(attachment.data)?;
+            if bytes.len() > MAX_ATTACHMENT_BYTES {
+                return Err("Incoming attachment exceeds 10 MB limit".into());
+            }
+            decoded_attachments.push((name, bytes));
+        }
+
+        // Compute merged items in memory first, then commit in a single SQLite transaction.
+        let mut updates: Vec<Item> = Vec::new();
         for mut incoming in snapshot.items {
+            if !["note", "todo", "folder"].contains(&incoming.kind.as_str()) {
+                return Err("Invalid item kind in snapshot".into());
+            }
             if incoming.deleted && incoming.kind == "note" {
                 Self::clear_deleted_note(&mut incoming);
             }
             let Ok(existing) = self.get(&incoming.id) else {
-                self.put(&incoming)?;
+                updates.push(incoming);
                 continue;
             };
             let mut merged = serde_json::to_value(&existing)?;
@@ -633,21 +800,193 @@ impl Store {
                 item.revision = incoming.revision;
             }
             if item != existing {
-                self.put(&item)?;
+                updates.push(item);
             }
         }
-        for attachment in snapshot.attachments {
-            let path = self
-                .root
-                .join("attachments")
-                .join(Self::attachment_name(&attachment.name)?);
+
+        let item_count = updates.len();
+        if !updates.is_empty() {
+            let tx = self.db.transaction()?;
+            for item in &updates {
+                tx.execute(
+                    "INSERT INTO items VALUES (?1,?2,?3,?4)
+                     ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated=excluded.updated,revision=excluded.revision",
+                    params![item.id, serde_json::to_string(item)?, item.updated_at, item.revision],
+                )?;
+                tx.execute("DELETE FROM item_search WHERE id=?1", [&item.id])?;
+                if !item.deleted && item.trashed_at.is_none() {
+                    tx.execute(
+                        "INSERT INTO item_search VALUES (?1,?2,?3)",
+                        params![item.id, item.title, item.body],
+                    )?;
+                }
+            }
+            tx.commit()?;
+        }
+
+        let mut written_attachments = 0usize;
+        for (name, bytes) in decoded_attachments {
+            let path = self.root.join("attachments").join(&name);
             if !path.exists() {
-                fs::write(path, STANDARD.decode(attachment.data)?)?;
+                write_atomic(&path, &bytes)?;
+                written_attachments += 1;
             }
         }
+        self.repair_orphaned_folders()?;
         self.purge_bin(now())?;
         self.cleanup_purged_attachments()?;
-        Ok(())
+        Ok((item_count, written_attachments))
+    }
+
+    fn build_backup_json(&self) -> Result<(String, String)> {
+        // Ensure committed WAL frames are checkpointed before snapshotting.
+        let _ = self.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        let snap = self.snapshot()?;
+        let payload = serde_json::to_vec(&json!({
+            "items": snap.items,
+            "attachments": snap.attachments,
+        }))?;
+        let digest = sha256_hex(&payload);
+        let drive_was_connected = self
+            .setting("drive_refresh")?
+            .is_some_and(|s| !s.is_empty())
+            || self
+                .setting("drive_access")?
+                .is_some_and(|s| !s.is_empty());
+        let gemini_model = self.setting("gemini_model")?.filter(|s| !s.is_empty());
+        let bundle = BackupBundle {
+            format: BACKUP_FORMAT.into(),
+            schema_version: BACKUP_SCHEMA_VERSION,
+            exported_at: now(),
+            sha256: digest.clone(),
+            // Non-sensitive setup hints only — never OAuth tokens or API keys.
+            preferences: Some(BackupPreferences {
+                drive_was_connected,
+                gemini_model,
+            }),
+            items: snap.items,
+            attachments: snap.attachments,
+        };
+        Ok((serde_json::to_string(&bundle)?, digest))
+    }
+
+    fn export_backup(&self) -> Result<String> {
+        Ok(self.build_backup_json()?.0)
+    }
+
+    fn export_backup_compressed(&self) -> Result<Value> {
+        let (json_text, digest) = self.build_backup_json()?;
+        let raw_bytes = json_text.len();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(json_text.as_bytes())?;
+        let compressed = encoder.finish()?;
+        let compressed_bytes = compressed.len();
+        let saved_pct = if raw_bytes > 0 {
+            (((raw_bytes as f64 - compressed_bytes as f64) / raw_bytes as f64) * 100.0)
+                .round()
+                .clamp(0.0, 99.0) as u32
+        } else {
+            0
+        };
+        Ok(json!({
+            "data": STANDARD.encode(&compressed),
+            "rawBytes": raw_bytes,
+            "compressedBytes": compressed_bytes,
+            "savedPercent": saved_pct,
+            "sha256": digest,
+        }))
+    }
+
+    fn import_backup(&mut self, input: &str) -> Result<Value> {
+        let trimmed = input.trim();
+        let (json_text, was_compressed, input_bytes) = if trimmed.starts_with('{') {
+            if trimmed.len() > MAX_DECOMPRESSED_BYTES {
+                return Err("Backup file exceeds 50 MB limit".into());
+            }
+            (trimmed.to_owned(), false, trimmed.len())
+        } else {
+            let decoded = STANDARD.decode(trimmed)?;
+            if decoded.len() > MAX_BACKUP_BYTES {
+                return Err("Compressed backup exceeds 25 MB limit".into());
+            }
+            if decoded.len() >= 2 && decoded[0] == 0x1f && decoded[1] == 0x8b {
+                let decoder = GzDecoder::new(&decoded[..]);
+                let mut out = Vec::new();
+                decoder
+                    .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
+                    .read_to_end(&mut out)?;
+                if out.len() > MAX_DECOMPRESSED_BYTES {
+                    return Err("Decompressed backup exceeds 50 MB safety limit".into());
+                }
+                (String::from_utf8(out)?, true, decoded.len())
+            } else {
+                return Err("Not a valid Plico backup file".into());
+            }
+        };
+        let bundle: BackupBundle = serde_json::from_str(&json_text)?;
+        if bundle.format != BACKUP_FORMAT {
+            return Err("Not a valid Plico backup file".into());
+        }
+        if bundle.schema_version != BACKUP_SCHEMA_VERSION {
+            return Err("Unsupported backup schema version".into());
+        }
+        let payload = serde_json::to_vec(&json!({
+            "items": bundle.items,
+            "attachments": bundle.attachments,
+        }))?;
+        let computed = sha256_hex(&payload);
+        if !constant_time_eq(computed.as_bytes(), bundle.sha256.trim().to_ascii_lowercase().as_bytes()) {
+            return Err("Backup integrity check failed (file may be corrupted or modified)".into());
+        }
+        let prefs = bundle.preferences.unwrap_or_default();
+        let (items, attachments) = self.merge(Snapshot {
+            schema_version: bundle.schema_version,
+            items: bundle.items,
+            attachments: bundle.attachments,
+        })?;
+        // Restore non-sensitive model preference if none is already configured.
+        if let Some(ref model) = prefs.gemini_model {
+            if self.setting("gemini_model")?.is_none()
+                && model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            {
+                self.set_setting("gemini_model", model)?;
+            }
+        }
+        Ok(json!({
+            "importedItems": items,
+            "importedAttachments": attachments,
+            "driveWasConnected": prefs.drive_was_connected,
+            "geminiModel": prefs.gemini_model,
+            "compressed": was_compressed,
+            "inputBytes": input_bytes,
+            "rawBytes": json_text.len(),
+        }))
+    }
+
+    fn integrity_check(&self) -> Result<Value> {
+        let pragma: String = self
+            .db
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let items = self.items()?;
+        let live_searchable = items.iter().filter(|i| !i.deleted && i.trashed_at.is_none()).count();
+        let fts_count: i64 = self
+            .db
+            .query_row("SELECT COUNT(*) FROM item_search", [], |r| r.get(0))?;
+        let attachment_count = fs::read_dir(self.root.join("attachments"))?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+            .count();
+        Ok(json!({
+            "ok": pragma == "ok" && fts_count as usize == live_searchable,
+            "sqlite": pragma,
+            "items": items.iter().filter(|i| !i.deleted).count(),
+            "trashed": items.iter().filter(|i| !i.deleted && i.trashed_at.is_some()).count(),
+            "tombstones": items.iter().filter(|i| i.deleted).count(),
+            "ftsRows": fts_count,
+            "attachments": attachment_count,
+        }))
     }
 
     fn due_reminders(&mut self) -> Result<Vec<Item>> {
@@ -737,10 +1076,15 @@ impl Store {
             )?))),
             "due" => Ok(json!(self.due_reminders()?)),
             "background_tick" => self.background_tick(),
+            "export_backup" => Ok(json!(self.export_backup()?)),
+            "export_backup_compressed" => self.export_backup_compressed(),
+            "import_backup" => self.import_backup(&require(args, "data")?),
+            "integrity_check" => self.integrity_check(),
             "format" => Ok(json!(tidy_markdown(&require(args, "text")?))),
             "settings" => Ok(json!({
                 "geminiConfigured": self.setting("gemini_key")?.is_some_and(|x| !x.is_empty()),
                 "geminiModel": self.setting("gemini_model")?.unwrap_or_else(|| "gemini-3.1-flash-lite".into()),
+                "driveOAuthConfigured": self.setting("drive_client_id")?.is_some_and(|x| !x.is_empty()),
                 "driveConnected": self.setting("drive_refresh")?.is_some_and(|x| !x.is_empty()) || self.setting("drive_access")?.is_some_and(|x| !x.is_empty()),
                 "lastSync": self.setting("last_sync")?,
             })),
@@ -1024,5 +1368,209 @@ mod tests {
         assert_eq!(a.get(&beta.id).unwrap().folder_order, None);
         drop(a);
         assert_eq!(first.open().get(&alpha.id).unwrap().folder_order, Some(1));
+    }
+
+    #[test]
+    fn backup_export_import_verifies_sha256_excludes_secrets_and_merges() {
+        let src_dir = TestData::new();
+        let dst_dir = TestData::new();
+        let mut src = src_dir.open();
+        let mut dst = dst_dir.open();
+
+        src.set_setting("gemini_key", "super-secret-gemini-key").unwrap();
+        src.set_setting("drive_refresh", "super-secret-refresh-token").unwrap();
+        src.set_setting("drive_access", "super-secret-access-token").unwrap();
+
+        let folder = src.create(&json!({"kind":"folder","title":"Work"})).unwrap();
+        let note = src
+            .create(&json!({"kind":"note","title":"Roadmap","folderId":folder.id}))
+            .unwrap();
+        let file = src
+            .save_attachment(&json!({"name":"spec.txt","data":STANDARD.encode(b"spec-bytes")}))
+            .unwrap();
+        src.patch(&json!({"id":note.id,"patch":{"body":format!("## Q1 Plan\n\n[spec](attachment:{file})")}}))
+            .unwrap();
+
+        let exported = src.export_backup().unwrap();
+        assert!(!exported.contains("super-secret-gemini-key"));
+        assert!(!exported.contains("super-secret-refresh-token"));
+        assert!(!exported.contains("super-secret-access-token"));
+
+        // Tampering must fail closed.
+        let tampered = exported.replace("Q1 Plan", "Hacked!");
+        assert!(dst.import_backup(&tampered).is_err());
+        assert!(dst.items().unwrap().is_empty());
+
+        // Wrong format must fail closed.
+        assert!(dst.import_backup(r#"{"format":"other","schemaVersion":1,"exportedAt":0,"sha256":"","items":[],"attachments":[]}"#).is_err());
+
+        // Valid import restores items, search index, and attachments atomically.
+        let summary = dst.import_backup(&exported).unwrap();
+        assert_eq!(summary["importedItems"], json!(2));
+        assert_eq!(summary["importedAttachments"], json!(1));
+        assert_eq!(dst.search("Roadmap").unwrap().len(), 1);
+        assert_eq!(
+            fs::read(dst.root.join("attachments").join(&file)).unwrap(),
+            b"spec-bytes"
+        );
+        assert_eq!(dst.integrity_check().unwrap()["ok"], json!(true));
+    }
+
+    #[test]
+    fn merge_repairs_orphaned_items_in_deleted_folder_and_cross_move_cycles() {
+        let a_dir = TestData::new();
+        let b_dir = TestData::new();
+        let mut a = a_dir.open();
+        let mut b = b_dir.open();
+
+        // Scenario 1: A deletes folder while offline B creates a note inside it.
+        let temp = a.create(&json!({"kind":"folder","title":"Temp"})).unwrap();
+        b.merge(a.snapshot().unwrap()).unwrap();
+        let orphan = b
+            .create(&json!({"kind":"note","title":"Saved note","folderId":temp.id}))
+            .unwrap();
+        a.patch(&json!({"id":temp.id,"patch":{"deleted":true}}))
+            .unwrap();
+        a.merge(b.snapshot().unwrap()).unwrap();
+        assert!(a.get(&temp.id).unwrap().deleted);
+        assert_eq!(a.get(&orphan.id).unwrap().folder_id, None);
+
+        // Scenario 2: Concurrent offline cross-move cycle P->Q and Q->P.
+        let p = a.create(&json!({"kind":"folder","title":"P"})).unwrap();
+        let q = a.create(&json!({"kind":"folder","title":"Q"})).unwrap();
+        b.merge(a.snapshot().unwrap()).unwrap();
+        a.patch(&json!({"id":p.id,"patch":{"folderId":q.id}})).unwrap();
+        b.patch(&json!({"id":q.id,"patch":{"folderId":p.id}})).unwrap();
+        a.merge(b.snapshot().unwrap()).unwrap();
+        // Cycle must be broken so at least one folder is back at root.
+        let p_after = a.get(&p.id).unwrap().folder_id;
+        let q_after = a.get(&q.id).unwrap().folder_id;
+        assert!(p_after.is_none() || q_after.is_none());
+        assert_eq!(a.integrity_check().unwrap()["ok"], json!(true));
+    }
+
+    #[test]
+    fn attachment_validation_rejects_traversal_and_oversized_payloads() {
+        let dir = TestData::new();
+        let store = dir.open();
+        for bad in ["", ".", "..", ".hidden", "../evil.png", "a/b.png", "a\\b.png", "foo..bar.png"] {
+            assert!(Store::attachment_name(bad).is_err(), "should reject {bad:?}");
+        }
+        let long_name = format!("{}.png", "a".repeat(130));
+        assert!(Store::attachment_name(&long_name).is_err());
+        let oversized = vec![0u8; MAX_ATTACHMENT_BYTES + 1];
+        assert!(store
+            .save_attachment(&json!({"name":"big.bin","data":STANDARD.encode(oversized)}))
+            .is_err());
+    }
+
+    #[test]
+    fn atomic_merge_leaves_db_unchanged_on_invalid_incoming_snapshot() {
+        let a_dir = TestData::new();
+        let b_dir = TestData::new();
+        let mut a = a_dir.open();
+        let mut b = b_dir.open();
+        let note = a.create(&json!({"kind":"note","title":"ShouldNotPersist"})).unwrap();
+        let mut snap = a.snapshot().unwrap();
+        snap.attachments.push(Attachment {
+            name: "../escape.txt".into(),
+            data: STANDARD.encode(b"bad"),
+        });
+        assert!(b.merge(snap).is_err());
+        assert!(b.get(&note.id).is_err());
+    }
+
+    #[test]
+    fn two_way_sync_convergence_and_idempotency() {
+        let a_dir = TestData::new();
+        let b_dir = TestData::new();
+        let mut a = a_dir.open();
+        let mut b = b_dir.open();
+        let n = a.create(&json!({"kind":"note","title":"Shared"})).unwrap();
+        b.merge(a.snapshot().unwrap()).unwrap();
+        // Conflicting edits on same field converge deterministically on both sides.
+        a.patch(&json!({"id":n.id,"patch":{"title":"From A","body":"Body A"}})).unwrap();
+        b.patch(&json!({"id":n.id,"patch":{"title":"From B","favorite":true}})).unwrap();
+        let sa = a.snapshot().unwrap();
+        let sb = b.snapshot().unwrap();
+        a.merge(sb).unwrap();
+        b.merge(sa).unwrap();
+        assert_eq!(a.get(&n.id).unwrap(), b.get(&n.id).unwrap());
+        assert!(a.get(&n.id).unwrap().favorite);
+        assert_eq!(a.get(&n.id).unwrap().body, "Body A");
+        // Re-merging identical snapshot is a no-op.
+        let (items_changed, files_changed) = a.merge(b.snapshot().unwrap()).unwrap();
+        assert_eq!(items_changed, 0);
+        assert_eq!(files_changed, 0);
+        // Schema version from the future is rejected.
+        let mut future = b.snapshot().unwrap();
+        future.schema_version = BACKUP_SCHEMA_VERSION + 1;
+        assert!(a.merge(future).is_err());
+    }
+
+    #[test]
+    fn stress_500_items_integrity_and_fts_consistency() {
+        let dir = TestData::new();
+        let peer_dir = TestData::new();
+        let mut store = dir.open();
+        let mut peer = peer_dir.open();
+        let ts = now();
+        for i in 0..500 {
+            let kind = if i % 3 == 0 { "todo" } else { "note" };
+            let item = store
+                .create(&json!({"kind":kind,"title":format!("Item {i}")}))
+                .unwrap();
+            if kind == "note" {
+                store
+                    .patch(&json!({"id":item.id,"patch":{"body":format!("SearchToken{i} **bold**")}}))
+                    .unwrap();
+                if i < 50 {
+                    store.patch(&json!({"id":item.id,"patch":{"trashedAt":ts}})).unwrap();
+                } else if i < 100 {
+                    store.patch(&json!({"id":item.id,"patch":{"deleted":true}})).unwrap();
+                }
+            }
+        }
+        assert_eq!(store.search("SearchToken250").unwrap().len(), 1);
+        let check = store.integrity_check().unwrap();
+        assert_eq!(check["ok"], json!(true));
+        let backup = store.export_backup().unwrap();
+        peer.import_backup(&backup).unwrap();
+        assert_eq!(peer.integrity_check().unwrap()["ok"], json!(true));
+        assert_eq!(peer.search("SearchToken250").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn compressed_backup_shrinks_payload_preserves_drive_hint_and_blocks_bad_gzip() {
+        let src_dir = TestData::new();
+        let dst_dir = TestData::new();
+        let mut src = src_dir.open();
+        let mut dst = dst_dir.open();
+
+        src.set_setting("drive_refresh", "NEVER_EXPORT_ME").unwrap();
+        src.set_setting("gemini_key", "NEVER_EXPORT_KEY").unwrap();
+        src.set_setting("gemini_model", "gemini-3.1-flash-lite").unwrap();
+        for i in 0..40 {
+            let n = src.create(&json!({"kind":"note","title":format!("Journal {i}")})).unwrap();
+            src.patch(&json!({"id":n.id,"patch":{"body":"Consistent offline-first notes with gzip backup compression. ".repeat(12)}})).unwrap();
+        }
+
+        let gz = src.export_backup_compressed().unwrap();
+        let raw = gz["rawBytes"].as_u64().unwrap();
+        let comp = gz["compressedBytes"].as_u64().unwrap();
+        assert!(comp < raw / 2, "expected gzip >50% savings, got {comp} vs {raw}");
+        let encoded = gz["data"].as_str().unwrap();
+
+        let imported = dst.import_backup(encoded).unwrap();
+        assert_eq!(imported["compressed"], json!(true));
+        assert_eq!(imported["driveWasConnected"], json!(true));
+        assert_eq!(imported["geminiModel"], json!("gemini-3.1-flash-lite"));
+        assert_eq!(imported["importedItems"], json!(40));
+        // Secrets must NEVER be present in imported DB.
+        assert!(dst.setting("drive_refresh").unwrap().is_none());
+        assert!(dst.setting("gemini_key").unwrap().is_none());
+        // Corrupt gzip/non-JSON must fail closed.
+        assert!(dst.import_backup(&STANDARD.encode(b"not-gzip-data")).is_err());
+        assert!(dst.import_backup(&STANDARD.encode([0x1f, 0x8b, 0x00, 0x00])).is_err());
     }
 }

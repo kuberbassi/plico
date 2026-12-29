@@ -1,4 +1,4 @@
-use super::{now, require, Result, Snapshot, Store, WRITES};
+use super::{constant_time_eq, now, require, Result, Snapshot, Store, WRITES};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -14,10 +14,41 @@ use uuid::Uuid;
 const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
+const MAX_SYNC_BYTES: usize = 25 * 1024 * 1024;
 static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn sanitize_device_id(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        Uuid::new_v4().to_string()
+    } else {
+        clean
+    }
+}
+
+fn validate_drive_file_id(file_id: &str) -> Result<&str> {
+    let trimmed = file_id.trim();
+    if trimmed.len() < 8
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Invalid Google Drive file identifier".into());
+    }
+    Ok(trimmed)
+}
+
 fn client() -> Result<Client> {
-    Ok(Client::builder().timeout(Duration::from_secs(45)).build()?)
+    Ok(Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(45))
+        .build()?)
 }
 
 pub fn gemini(store: &Store, args: &Value) -> Result<Value> {
@@ -109,7 +140,7 @@ pub fn connect(store: &Store, args: &Value) -> Result<Value> {
     let client_id = store
         .setting("drive_client_id")?
         .filter(|s| !s.is_empty())
-        .ok_or("Enter a Google OAuth desktop client ID")?;
+        .ok_or("Google Drive is not configured in this build")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
@@ -155,7 +186,8 @@ pub fn connect(store: &Store, args: &Value) -> Result<Value> {
             };
             let query: std::collections::HashMap<_, _> =
                 callback.query_pairs().into_owned().collect();
-            if query.get("state") != Some(&state) {
+            let incoming_state = query.get("state").map(String::as_str).unwrap_or("");
+            if !constant_time_eq(incoming_state.as_bytes(), state.as_bytes()) {
                 continue;
             }
             let result = (|| {
@@ -215,7 +247,7 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     let http = client()?;
     let token = access_token(store, &http)?;
     let device = match store.setting("device_id")? {
-        Some(id) => id,
+        Some(id) => sanitize_device_id(&id),
         None => {
             let id = Uuid::new_v4().to_string();
             store.set_setting("device_id", &id)?;
@@ -225,11 +257,12 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     let own_name = format!("plico-{device}.json");
     let mut own_id = None;
     let mut page = String::new();
+    let mut merged_peers = 0usize;
     loop {
         let mut request = http.get(DRIVE).bearer_auth(&token).query(&[
             ("spaces", "appDataFolder"),
             ("q", "trashed = false and name contains 'plico-'"),
-            ("fields", "nextPageToken,files(id,name)"),
+            ("fields", "nextPageToken,files(id,name,size)"),
             ("pageSize", "1000"),
         ]);
         if !page.is_empty() {
@@ -238,23 +271,36 @@ pub fn sync(store: &mut Store) -> Result<Value> {
         let response: Value = request.send()?.error_for_status()?.json()?;
         if let Some(files) = response["files"].as_array() {
             for file in files {
-                let id = require(file, "id")?;
+                let raw_id = require(file, "id")?;
+                let id = validate_drive_file_id(&raw_id)?.to_owned();
                 let name = require(file, "name")?;
                 if !name.starts_with("plico-") || !name.ends_with(".json") {
                     continue;
                 }
                 if name == own_name {
-                    own_id = Some(id.clone());
+                    own_id = Some(id);
+                    // Never download & re-merge our own previous snapshot.
+                    continue;
                 }
-                let snapshot: Snapshot = http
+                if let Some(size) = file["size"].as_str().and_then(|s| s.parse::<usize>().ok()) {
+                    if size > MAX_SYNC_BYTES {
+                        return Err("Remote sync file exceeds 25 MB limit".into());
+                    }
+                }
+                let bytes = http
                     .get(format!("{DRIVE}/{id}"))
                     .bearer_auth(&token)
                     .query(&[("alt", "media")])
                     .send()?
                     .error_for_status()?
-                    .json()?;
+                    .bytes()?;
+                if bytes.len() > MAX_SYNC_BYTES {
+                    return Err("Remote sync file exceeds 25 MB limit".into());
+                }
+                let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
                 let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
                 store.merge(snapshot)?;
+                merged_peers += 1;
             }
         }
         page = response["nextPageToken"].as_str().unwrap_or("").to_owned();
@@ -267,6 +313,9 @@ pub fn sync(store: &mut Store) -> Result<Value> {
         store.purge_bin(crate::now())?;
         serde_json::to_string(&store.snapshot()?)?
     };
+    if data.len() > MAX_SYNC_BYTES {
+        return Err("Local workspace snapshot exceeds 25 MB sync limit".into());
+    }
     // Each device writes its own snapshot; simultaneous uploads cannot overwrite another device.
     if let Some(id) = own_id {
         http.patch(format!("{UPLOAD}/{id}?uploadType=media"))
@@ -290,6 +339,10 @@ pub fn sync(store: &mut Store) -> Result<Value> {
             .send()?
             .error_for_status()?;
     }
-    store.set_setting("last_sync", &now().to_string())?;
-    Ok(json!(true))
+    let synced_at = now();
+    {
+        let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
+        store.set_setting("last_sync", &synced_at.to_string())?;
+    }
+    Ok(json!({"ok": true, "syncedAt": synced_at, "peersMerged": merged_peers}))
 }

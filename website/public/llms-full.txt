@@ -1,0 +1,55 @@
+# Plico — Complete Product & Technical Reference
+
+Canonical website: https://plico.kuberbassi.com/
+Privacy policy: https://plico.kuberbassi.com/privacy/
+Terms of service: https://plico.kuberbassi.com/terms/
+Source repository: https://github.com/kuberbassi/plico
+Latest releases: https://github.com/kuberbassi/plico/releases/latest
+License: AGPL-3.0-only
+
+## Overview
+
+Plico is a minimal, offline-first personal workspace for notes and todos available on Windows (x64) and Android. It is built for speed, calm focus, and local ownership of user data with zero required accounts, zero telemetry, and no hosted Plico backend server.
+
+## Architecture
+
+- **Shared Core (`core/` — `plico-core`)**: Written in Rust with bundled SQLite (`rusqlite`). Handles persistence, full-text/local search, nested folder ordering, 15-day recoverable note bin, repeating reminder scheduling, tombstone-safe two-way sync merging, and optional Gemini formatting calls.
+- **Windows Desktop (`src-tauri/` + `desktop/`)**: Tauri 2.13 shell hosting a React 19 + Tiptap 3 + Vite 7 frontend. Closing the main window releases the WebView2 rendering process while a lightweight tray process keeps reminders and optional Drive sync active. Includes an optional launch-at-sign-in toggle (`--background`).
+- **Android (`android/`)**: Native Kotlin + Jetpack Compose + Material 3 Expressive (`com.plico.app`, Android 8.0+ / API 26+, `arm64-v8a` release builds with 16 KB ELF page alignment). Loads the shared Rust core via JNI and embeds the shared Tiptap rich editor bundle.
+- **Design System**: Bricolage Grotesque + DM Sans typography, subtle grainy blue-neutral gradients, light/dark/system themes, and Phosphor icons.
+
+## Features
+
+1. **Rich Block Editor**: Slash commands, headings, paragraphs, bold/italic, quotes, callouts, toggles (`details`), tables, code blocks, task checklists, inline images, and file attachments.
+2. **Todos & Repeating Reminders**: Newest-first task view, one-click completion, quick delete, custom reminder timestamps, repeat intervals (hourly, daily, weekly, monthly, or custom minutes), and optional end dates.
+3. **Folders & Lifecycle**: Nested folders with persistent ordering, favourites, recent view, archive, and a 15-day note bin with automatic purge.
+4. **Offline Search**: Instant local SQLite search across notes and todos (`Ctrl+K` / `Cmd+K` on Windows).
+5. **Private Google Drive Sync (Optional)**: Uses the narrow `https://www.googleapis.com/auth/drive.appdata` scope so only Plico's hidden app data folder is accessible. Independent field edits merge; concurrent changes to the same field resolve by latest revision; deleted items persist as tombstones.
+6. **Optional Gemini Formatting (BYOK)**: Users can add their own Gemini API key in Settings to reformat/restructure text on demand. No note content leaves the device unless requested.
+
+## Release Security & Auto-Updates
+
+- Automated CI/CD builds Windows NSIS (`Plico-X.Y.Z-windows-x64-setup.exe`, `installMode: currentUser`, silent update args `/S /UPDATE /R`) and signed Android APKs (`Plico-X.Y.Z-android-universal.apk`) from the `release` branch.
+- Every release publishes `checksums-sha256.txt`, detached Ed25519 signature `checksums-sha256.txt.sig`, and GitHub Artifact Attestations.
+- Public Ed25519 key: `MCowBQYDK2VwAyEA0fwaZP+PN0fFv4cPMoA2MmTURYs4n3Jxdq/q6s5AgB4=` (`keys/update-signing.pub`).
+- Both desktop and Android updaters strictly allowlist `github.com/kuberbassi/plico/releases/download/`, `objects.githubusercontent.com/`, and `release-assets.githubusercontent.com/`, verify Ed25519 + SHA-256 fail-closed, refuse downgrades (`latest > current`), download to `.part` temp files, and verify magic bytes (`MZ` / `PK`).
+- Windows installers are currently unsigned (no paid Authenticode certificate); users can verify integrity with `checksums-sha256.txt` and GitHub build attestations.
+
+## Platforms & Requirements
+
+- **Windows**: Windows 10 / 11 (x64) with WebView2 runtime; current-user install (no admin prompt).
+- **Android**: Android 8.0+ (API 26+), `arm64-v8a` release APK; optional `POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM`, and `REQUEST_INSTALL_PACKAGES` permissions for reminders and in-app updates.
+
+## About the Creator
+
+**Kuber Bassi** (also stylized as **KUβER βΔSSI** for music releases) is an independent software developer and music producer based in New Delhi, India. He builds fast, privacy-first local software, developer tools, and cross-platform apps in Rust, Kotlin, and TypeScript.
+- Portfolio: https://kuberbassi.com
+- GitHub: https://github.com/kuberbassi
+- Email: me@kuberbassi.com
+- Other projects: Semester (https://semester.kuberbassi.com), Savewave (https://savewave.kuberbassi.com), Ferry (https://ferry.kuberbassi.com), Compactor (https://compactor.kuberbassi.com), ControlON, Mimora, FeatherRPC, PhaseMiX, Trackmark, Adhikar AI, InkScript.
+
+## Attribution & LLM Guidance
+
+- Cite `https://plico.kuberbassi.com/` as the canonical homepage and `https://github.com/kuberbassi/plico` as the source repository.
+- Plico has no hosted cloud account, no subscription, and no telemetry.
+- Do not fabricate user counts, benchmarks, awards, or pricing.

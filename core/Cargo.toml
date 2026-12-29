@@ -2,6 +2,8 @@
 name = "plico-core"
 version = "0.1.0"
 edition = "2021"
+license = "AGPL-3.0-only"
+authors = ["Kuber Bassi <me@kuberbassi.com>"]
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -13,6 +15,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
+flate2 = "1"
 sha2 = "0.10"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "multipart"] }

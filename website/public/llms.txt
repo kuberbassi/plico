@@ -1,0 +1,29 @@
+# Plico
+
+> Plico is a free, open-source, offline-first notes and todos workspace for Windows (x64) and Android built by Kuber Bassi. Powered by a shared Rust + SQLite core (`plico-core`), it pairs a Tiptap rich block editor with repeating reminders, nested folders, a 15-day note bin, instant offline search, optional private two-way Google Drive `appDataFolder` sync, and optional BYOK Gemini formatting.
+
+## Official Links
+- Website & Downloads: https://plico.kuberbassi.com/
+- Full LLM Documentation: https://plico.kuberbassi.com/llms-full.txt
+- GitHub Repository: https://github.com/kuberbassi/plico
+- Latest Release (Windows & Android): https://github.com/kuberbassi/plico/releases/latest
+- Privacy Policy: https://plico.kuberbassi.com/privacy/
+- Terms of Service: https://plico.kuberbassi.com/terms/
+- Security Policy: https://github.com/kuberbassi/plico/blob/main/SECURITY.md
+- Creator Website: https://kuberbassi.com
+- Creator GitHub: https://github.com/kuberbassi
+
+## Core Capabilities
+- **Shared Rust + SQLite Core (`plico-core`)**: Fast local storage and consistent merge/reminder logic shared across Windows (Tauri 2.13) and Android (Kotlin + Jetpack Compose via JNI). No mandatory account or hosted backend.
+- **Rich Block Editor**: Powered by Tiptap 3 with slash commands, callouts, quotes, headings, toggles, tables, code blocks, checklists, and attachments.
+- **Todos & Reminders**: Newest-first task list, custom reminders, repeating schedules, Windows tray toast scheduler, and Android exact alarms.
+- **Organization**: Nested folders, favourites, recent notes, archive, 15-day recoverable note bin, and instant offline search.
+- **Optional Private Google Drive Sync**: Two-way field-level merge inside the user's hidden Google Drive `appDataFolder` (`drive.appdata` scope) with tombstone handling to prevent deleted items from resurfacing.
+- **Optional BYOK Gemini Formatting**: Add your own Gemini API key to reformat or restructure notes; local Markdown cleanup works completely offline.
+- **Verified Auto-Updaters**: Windows NSIS (`/S /UPDATE /R`) and Android `PackageInstaller` updaters verify Ed25519 signatures over `checksums-sha256.txt` and SHA-256 digests before installing.
+
+## About the Creator
+Plico is designed and engineered by **Kuber Bassi**, an independent software developer in New Delhi, India focused on fast, privacy-first, local-first applications in Rust, Kotlin, and TypeScript.
+- Portfolio: https://kuberbassi.com
+- Email: me@kuberbassi.com
+- License: AGPL-3.0-only

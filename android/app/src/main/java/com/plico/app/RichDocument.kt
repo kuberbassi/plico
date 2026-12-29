@@ -32,13 +32,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,26 +47,42 @@ import java.io.ByteArrayInputStream
 private const val EDITOR_HOST = "plico.local"
 private const val EDITOR_URL = "https://$EDITOR_HOST/editor.html"
 
-private class DocumentController {
+internal class DocumentController {
     var view: WebView? = null
     var ready = false
     var active = true
+    var docId = "__warm__"
     var desired = ""
     var dark = false
     private var sent: String? = null
     private var sentDark: Boolean? = null
+    private var sentDocId: String? = null
 
     fun sync() {
         val web = view ?: return
-        if (!ready || !active || (sent == desired && sentDark == dark)) return
+        if (!ready || !active || (sent == desired && sentDark == dark && sentDocId == docId)) return
         sent = desired
         sentDark = dark
-        web.evaluateJavascript("window.plicoEditor?.receive(${JSONObject.quote(desired)},$dark)", null)
+        sentDocId = docId
+        web.evaluateJavascript(
+            "window.plicoEditor?.receive(${JSONObject.quote(desired)},$dark,${JSONObject.quote(docId)})",
+            null,
+        )
     }
 
     fun accept(value: String) {
         desired = value
         sent = value
+    }
+
+    fun resetForReuse(id: String, markdown: String, isDark: Boolean) {
+        active = true
+        docId = id
+        desired = markdown
+        dark = isDark
+        // Force a fresh receive() even if same note is reopened after backgrounding.
+        sentDocId = null
+        sync()
     }
 
     fun insert(name: String, mime: String, label: String) {
@@ -83,7 +98,132 @@ private class DocumentController {
     fun toolbarVisible(visible: Boolean) {
         if (ready && active) view?.evaluateJavascript("window.plicoEditor?.toolbarVisible($visible)",null)
     }
+
+    fun flush() {
+        if (ready && active) view?.evaluateJavascript("window.plicoEditor?.flush()",null)
+    }
 }
+
+/**
+ * Single reusable Activity-scoped WebView so opening any note avoids a ~1s
+ * Chromium + React + Tiptap cold boot and swaps documents in milliseconds.
+ */
+internal object WarmEditorPool {
+    private var webView: WebView? = null
+    private var controller: DocumentController? = null
+    private var bridge: DocumentBridge? = null
+    private var appContext: Context? = null
+    var preloadedDocId: String? = null
+        private set
+    var preloadedRendered: Boolean = false
+        private set
+
+    fun markRendered(docId: String) {
+        if (preloadedDocId == docId) preloadedRendered = true
+    }
+
+    private fun ensureBridge(context: Context): DocumentBridge {
+        val ctrl = controller ?: DocumentController().also { controller = it }
+        return bridge ?: DocumentBridge(context.applicationContext, ctrl).also { bridge = it }
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    fun warm(context: Context, isDark: Boolean) {
+        if (webView != null) return
+        val app = context.applicationContext
+        appContext = app
+        val ctrl = controller ?: DocumentController().also { controller = it }
+        val br = ensureBridge(app)
+        val web = WebView(app).apply {
+            ctrl.view = this
+            ctrl.dark = isDark
+            settings.javaScriptEnabled = true
+            if (android.os.Build.VERSION.SDK_INT >= 35) setRequestedFrameRate(120f)
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.domStorageEnabled = false
+            settings.setSupportMultipleWindows(false)
+            webViewClient = EditorClient(app)
+            addJavascriptInterface(br, "PlicoNative")
+            setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFFFFFFF.toInt())
+            loadUrl(EDITOR_URL)
+        }
+        webView = web
+    }
+
+    fun preload(context: Context, isDark: Boolean, docId: String, markdown: String) {
+        warm(context, isDark)
+        val ctrl = controller ?: return
+        preloadedDocId = docId
+        preloadedRendered = false
+        ctrl.resetForReuse(docId, markdown, isDark)
+    }
+
+    fun acquire(
+        context: Context,
+        isDark: Boolean,
+        docId: String,
+        markdown: String,
+        callbacks: DocumentCallbacks,
+    ): Pair<WebView, DocumentController> {
+        warm(context, isDark)
+        val web = checkNotNull(webView)
+        val ctrl = checkNotNull(controller)
+        val br = ensureBridge(context)
+        br.callbacks = callbacks
+        (web.parent as? android.view.ViewGroup)?.removeView(web)
+        web.setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFFFFFFF.toInt())
+        ctrl.view = web
+        if (preloadedDocId == docId && ctrl.desired == markdown && ctrl.dark == isDark) {
+            ctrl.active = true
+            if (preloadedRendered) callbacks.onRendered()
+            else ctrl.sync()
+        } else {
+            preloadedDocId = docId
+            preloadedRendered = false
+            ctrl.resetForReuse(docId, markdown, isDark)
+        }
+        return web to ctrl
+    }
+
+    fun release(web: WebView) {
+        if (webView !== web) return
+        controller?.flush()
+        controller?.active = false
+        bridge?.callbacks = null
+        (web.parent as? android.view.ViewGroup)?.removeView(web)
+    }
+
+    fun destroy() {
+        val web = webView ?: return
+        controller?.flush()
+        controller?.active = false
+        controller?.view = null
+        bridge?.callbacks = null
+        (web.parent as? android.view.ViewGroup)?.removeView(web)
+        web.removeJavascriptInterface("PlicoNative")
+        web.stopLoading()
+        web.destroy()
+        webView = null
+        controller = null
+        bridge = null
+        appContext = null
+    }
+}
+
+internal class DocumentCallbacks(
+    val onChanged: (String) -> Unit,
+    val onRequestFile: () -> Unit,
+    val onClipboard: () -> Unit,
+    val onOpen: (String, String) -> Unit,
+    val onReformat: () -> Unit,
+    val onReport: (String) -> Unit,
+    val onFocusChanged: (Boolean) -> Unit,
+    val onRendered: () -> Unit,
+    val onTableChanged: (Boolean) -> Unit,
+    val onMarksChanged: (Set<String>) -> Unit,
+    val onSelectionChanged: (Boolean) -> Unit,
+)
 
 /**
  * Serve only the bundled editor assets from a dedicated origin. The native bridge
@@ -117,19 +257,15 @@ private class EditorClient(private val context: Context) : WebViewClient() {
 private class DocumentBridge(
     private val context: Context,
     private val controller: DocumentController,
-    private val onChanged: (String) -> Unit,
-    private val onRequestFile: () -> Unit,
-    private val onClipboard: () -> Unit,
-    private val onOpen: (String, String) -> Unit,
-    private val onReformat: () -> Unit,
-    private val onReport: (String) -> Unit,
-    private val onFocusChanged: (Boolean) -> Unit,
-    private val onRendered: () -> Unit,
 ) {
-    private fun dispatch(action: () -> Unit) {
-        controller.view?.post { if (controller.active) action() }
+    var callbacks: DocumentCallbacks? = null
+    private fun dispatch(action: (DocumentCallbacks) -> Unit) {
+        controller.view?.post {
+            val cb = callbacks ?: return@post
+            if (controller.active) action(cb)
+        }
     }
-    @JavascriptInterface fun ready() = dispatch {
+    @JavascriptInterface fun ready() = controller.view?.post {
         controller.ready = true
         controller.sync()
     }
@@ -138,16 +274,29 @@ private class DocumentBridge(
         // when the user immediately starts the reverse shared transition.
         Handler(Looper.getMainLooper()).post {
             controller.accept(markdown)
-            onChanged(markdown)
+            callbacks?.onChanged?.invoke(markdown)
         }
     }
-    @JavascriptInterface fun requestFile() = dispatch(onRequestFile)
-    @JavascriptInterface fun requestClipboardImage() = dispatch(onClipboard)
-    @JavascriptInterface fun reformat() = dispatch(onReformat)
-    @JavascriptInterface fun openLink(href: String, label: String) = dispatch { onOpen(href, label) }
-    @JavascriptInterface fun report(message: String) = dispatch { onReport(message) }
-    @JavascriptInterface fun focusChanged(focused: Boolean) = dispatch { onFocusChanged(focused) }
-    @JavascriptInterface fun rendered() = dispatch(onRendered)
+    @JavascriptInterface fun requestFile() = dispatch { it.onRequestFile() }
+    @JavascriptInterface fun requestClipboardImage() = dispatch { it.onClipboard() }
+    @JavascriptInterface fun reformat() = dispatch { it.onReformat() }
+    @JavascriptInterface fun openLink(href: String, label: String) = dispatch { it.onOpen(href, label) }
+    @JavascriptInterface fun report(message: String) = dispatch { it.onReport(message) }
+    @JavascriptInterface fun focusChanged(focused: Boolean) = dispatch { it.onFocusChanged(focused) }
+    @JavascriptInterface fun rendered() = controller.view?.post {
+        WarmEditorPool.markRendered(controller.docId)
+        val cb = callbacks ?: return@post
+        if (controller.active) cb.onRendered()
+    }
+    @JavascriptInterface fun tableChanged(active:Boolean) = dispatch { it.onTableChanged(active) }
+    @JavascriptInterface fun selectionChanged(hasSelection: Boolean) = dispatch { it.onSelectionChanged(hasSelection) }
+    @JavascriptInterface fun marksChanged(json: String) = dispatch { cb ->
+        val parsed = runCatching { JSONObject(json) }.getOrNull() ?: return@dispatch
+        val active = buildSet {
+            parsed.keys().forEach { key -> if (parsed.optBoolean(key)) add(key) }
+        }
+        cb.onMarksChanged(active)
+    }
     @JavascriptInterface fun attach(name: String, data: String): String = result {
         Core.call(context, "attach", obj("name" to name, "data" to data))
     }
@@ -168,19 +317,22 @@ fun RichDocument(
     onReformat: () -> Unit,
     onError: (Throwable) -> Unit,
     modifier: Modifier = Modifier,
+    docId: String = "__inline__",
     formattingBar: Boolean = false,
     onDocumentReady: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dark = isSystemInDarkTheme()
-    val haze = rememberHazeState()
+    val dark = LocalPlicoDark.current
     val density = LocalDensity.current
     val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
     var documentFocused by remember { mutableStateOf(false) }
-    var firstPaint by remember { mutableStateOf(false) }
-    val showToolbar = formattingBar && keyboardVisible && documentFocused
-    val controller = remember { DocumentController() }
+    var tableActive by remember { mutableStateOf(false) }
+    var hasSelection by remember { mutableStateOf(false) }
+    var activeMarks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var firstPaint by remember(docId) { mutableStateOf(false) }
+    val showToolbar = formattingBar && documentFocused && (keyboardVisible || tableActive || hasSelection)
+    var controller by remember { mutableStateOf<DocumentController?>(null) }
     val latestChange by rememberUpdatedState(onChange)
     val latestReformat by rememberUpdatedState(onReformat)
     val latestError by rememberUpdatedState(onError)
@@ -200,7 +352,7 @@ fun RichDocument(
                     val saved = Core.call(context, "attach", obj("name" to label, "data" to Base64.encodeToString(bytes, Base64.NO_WRAP))) as String
                     Triple(saved, type, label)
                 }
-                controller.insert(name, mime, label)
+                controller?.insert(name, mime, label)
             } catch (error: Exception) { latestError(error) }
         }
     }
@@ -216,15 +368,16 @@ fun RichDocument(
             } catch (error: Exception) { latestError(error) }
         }
     }
-    val bridge = remember(controller) {
-        DocumentBridge(context, controller, { latestChange(it) },
-            { picker.launch(arrayOf("*/*")) },
-            {
+    val callbacks = remember(docId) {
+        DocumentCallbacks(
+            onChanged = { latestChange(it) },
+            onRequestFile = { picker.launch(arrayOf("*/*")) },
+            onClipboard = {
                 val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
                 val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
                 if (uri != null) attach(uri) else latestError(IllegalStateException("Copy an image or file first"))
             },
-            { href, label ->
+            onOpen = { href, label ->
                 if (href.startsWith("attachment:")) {
                     val name = href.removePrefix("attachment:")
                     if (name.matches(Regex("[A-Za-z0-9._-]+"))) {
@@ -236,75 +389,102 @@ fun RichDocument(
                     catch (error: Exception) { latestError(error) }
                 }
             },
-            { latestReformat() },
-            { latestError(IllegalStateException(it)) },
-            { documentFocused = it },
-            { firstPaint = true; latestReady() },
+            onReformat = { latestReformat() },
+            onReport = { latestError(IllegalStateException(it)) },
+            onFocusChanged = { documentFocused = it },
+            onRendered = { firstPaint = true; latestReady() },
+            onTableChanged = { tableActive = it },
+            onMarksChanged = { activeMarks = it },
+            onSelectionChanged = { hasSelection = it },
         )
     }
-    LaunchedEffect(showToolbar) { controller.toolbarVisible(showToolbar) }
+    LaunchedEffect(showToolbar, controller) { controller?.toolbarVisible(showToolbar) }
+    val webAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (firstPaint) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(80),
+        label = "editor reveal",
+    )
 
     Box(modifier) {
     AndroidView(
-        modifier = Modifier.fillMaxSize().then(if(showToolbar)Modifier.hazeSource(haze) else Modifier),
+        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = webAlpha },
         factory = { ctx ->
-            WebView(ctx).apply {
-                controller.view = this
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
-                settings.setSupportMultipleWindows(false)
-                webViewClient = EditorClient(ctx)
-                addJavascriptInterface(bridge, "PlicoNative")
-                setBackgroundColor(if (dark) 0xFF121923.toInt() else 0xFFF9FAFC.toInt())
-                loadUrl(EDITOR_URL)
-            }
+            val (web, ctrl) = WarmEditorPool.acquire(ctx, dark, docId, markdown, callbacks)
+            controller = ctrl
+            web
         },
         update = { web ->
-            controller.desired = markdown
-            controller.dark = dark
-            web.setBackgroundColor(if (dark) 0xFF121923.toInt() else 0xFFF9FAFC.toInt())
-            controller.sync()
+            val ctrl = controller ?: return@AndroidView
+            ctrl.desired = markdown
+            ctrl.docId = docId
+            if (ctrl.dark != dark) {
+                ctrl.dark = dark
+                web.setBackgroundColor(if (dark) 0xFF18181B.toInt() else 0xFFFFFFFF.toInt())
+            }
+            ctrl.sync()
         },
         onRelease = { web ->
-            controller.active = false
-            controller.view = null
-            web.removeJavascriptInterface("PlicoNative")
-            web.stopLoading()
-            web.destroy()
+            WarmEditorPool.release(web)
         },
     )
         if(!firstPaint) {
-            // The old note preview remains visible until the editor has actually
-            // applied its Markdown. This also covers the first WebView paint.
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal=24.dp,vertical=4.dp)) {
-                Text(noteExcerpt(markdown).take(500),style=MaterialTheme.typography.bodyMedium,
-                    color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=12,overflow=TextOverflow.Ellipsis)
+            // Keep the formatted native preview visible until the warm WebView paints.
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(horizontal=20.dp,vertical=4.dp)) {
+                FullNotePreview(markdown)
             }
         }
         AnimatedVisibility(
             visible=showToolbar,
-            modifier=Modifier.align(Alignment.BottomCenter).padding(horizontal=12.dp,vertical=8.dp),
-            enter=fadeIn()+slideInVertically(animationSpec=spring(dampingRatio=.78f,stiffness=Spring.StiffnessMediumLow)){it/2},
+            modifier=Modifier.align(Alignment.BottomCenter).padding(horizontal=10.dp,vertical=4.dp),
+            enter=fadeIn()+slideInVertically(animationSpec=spring(dampingRatio=.82f,stiffness=Spring.StiffnessMediumLow)){it/2},
             exit=fadeOut()+slideOutVertically(animationSpec=spring(dampingRatio=.9f,stiffness=Spring.StiffnessMediumLow)){it/2},
         ) {
             Row(
-                Modifier.frostedSurface(haze,PlicoSquircle(22.dp)).horizontalScroll(rememberScrollState()).padding(horizontal=4.dp,vertical=2.dp),
+                Modifier.floatingSurface(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal=6.dp,vertical=2.dp),
                 verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(2.dp),
             ) {
-                val actions = listOf(
+                val actions = if(tableActive)listOf(
+                    Triple("table-row",R.drawable.ph_rows,"Add row below"),
+                    Triple("table-column",R.drawable.ph_columns,"Add column right"),
+                    Triple("table-row-before",R.drawable.ph_rows,"Insert row above"),
+                    Triple("table-column-before",R.drawable.ph_columns,"Insert column left"),
+                    Triple("table-delete-row",R.drawable.ph_minus,"Delete row"),
+                    Triple("table-delete-column",R.drawable.ph_trash,"Delete column"),
+                    Triple("undo",R.drawable.ph_arrow_counter_clockwise,"Undo"),
+                )else listOf(
                     Triple("blocks",R.drawable.ph_plus,"Insert block"),
+                    Triple("heading",R.drawable.ph_text_h,"Heading"),
                     Triple("bold",R.drawable.ph_text_b,"Bold"),
                     Triple("italic",R.drawable.ph_text_italic,"Italic"),
+                    Triple("strike",R.drawable.ph_text_strikethrough,"Strikethrough"),
                     Triple("bullet",R.drawable.ph_list_bullets,"Bulleted list"),
                     Triple("task",R.drawable.ph_list_checks,"Checklist"),
+                    Triple("quote",R.drawable.ph_quotes,"Quote"),
+                    Triple("code",R.drawable.ph_code,"Inline code"),
                     Triple("attachment",R.drawable.ph_paperclip,"Attach file"),
                     Triple("undo",R.drawable.ph_arrow_counter_clockwise,"Undo"),
                     Triple("redo",R.drawable.ph_arrow_clockwise,"Redo"),
                 )
                 actions.forEach { (action,icon,label) ->
-                    MotionIconButton(onClick={controller.command(action)}) { PhIcon(icon,label,modifier=Modifier.size(21.dp),tint=MaterialTheme.colorScheme.onSurface) }
+                    val isActive = action in activeMarks
+                    if(tableActive&&(action=="table-row"||action=="table-column")){
+                        MotionAction(onClick={controller?.command(action)},modifier=Modifier.height(36.dp),primary=false){
+                            PhIcon(icon,label,modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer)
+                            Spacer(Modifier.size(4.dp))
+                            Text(if(action=="table-row")"+ Row" else "+ Column",color=MaterialTheme.colorScheme.onSurface,style=MaterialTheme.typography.labelMedium)
+                        }
+                    }else MotionIconButton(
+                        onClick={controller?.command(action)},
+                        modifier=Modifier.size(38.dp).background(
+                            if(isActive)MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                            androidx.compose.foundation.shape.RoundedCornerShape(50),
+                        ),
+                    ) {
+                        PhIcon(icon,label,modifier=Modifier.size(19.dp),tint=if(isActive)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                    }
                 }
             }
         }

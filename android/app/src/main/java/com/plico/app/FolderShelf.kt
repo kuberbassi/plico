@@ -51,9 +51,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 /**
- * Folder ordering uses a dedicated optimistic list while dragging. The midpoint
- * crossing and spring settle are adapted from GoodNotesCompose's
- * DragDropState/ReorderableItemsState (MIT; bundled attribution).
+ * Folder ordering uses a dedicated optimistic list while dragging with
+ * midpoint crossing and a spring settle animation.
  */
 @Composable
 fun FolderShelf(
@@ -61,6 +60,7 @@ fun FolderShelf(
     onOpen: (Item) -> Unit,
     onReorder: suspend (List<String>) -> Boolean,
     modifier: Modifier = Modifier,
+    onOptions: ((Item) -> Unit)? = null,
 ) {
     val original = folders.map(Item::id)
     val lookup = folders.associateBy(Item::id)
@@ -189,7 +189,7 @@ fun FolderShelf(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            items(order, key = { it }) { id ->
+            items(order, key = { it }, contentType = { "folder-card" }) { id ->
                 val folder = lookup[id] ?: return@items
                 val active = dragging == id
                 val interactions = remember { MutableInteractionSource() }
@@ -201,11 +201,9 @@ fun FolderShelf(
                 }
                 Row(
                     movement
-                        .width(146.dp).height(64.dp)
+                        .width(if (onOptions != null) 164.dp else 146.dp).height(64.dp)
                         .then(if (active) Modifier else Modifier.tactilePress(interactions))
-                        .clip(shape)
-                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f), shape)
+                        .then(if (active) Modifier.clip(shape).background(MaterialTheme.colorScheme.primaryContainer) else Modifier.plicoCardSurface(shape))
                         .clickable(interactions, indication = null, role = Role.Button) { onOpen(folder) }
                         .semantics {
                             customActions = listOf(
@@ -213,12 +211,17 @@ fun FolderShelf(
                                 CustomAccessibilityAction("Move folder later") { moveAccessible(id, 1) },
                             )
                         }
-                        .padding(horizontal = 12.dp),
+                        .padding(start = 12.dp, end = if (onOptions != null) 4.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PhIcon(R.drawable.ph_folder, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(folder.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(folder.displayTitle, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    if (onOptions != null) {
+                        MotionIconButton(onClick = { onOptions(folder) }, modifier = Modifier.size(30.dp)) {
+                            PhIcon(R.drawable.ph_dots_three, "Folder options", modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
             }
         }

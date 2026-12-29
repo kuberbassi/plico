@@ -1,8 +1,53 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Dedicated production release keystore (credentials loaded from gitignored keystore.properties or CI env vars)
+val keystoreProps = Properties().apply {
+    val propsFile = File(rootDir, "keystore.properties")
+    if (propsFile.exists()) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: keystoreProps.getProperty("storeFile")?.trim().orEmpty()
+val releaseKeystoreFile = if (releaseKeystorePath.isNotEmpty()) {
+    val candidate = File(releaseKeystorePath)
+    if (candidate.isAbsolute) candidate else File(rootDir, releaseKeystorePath)
+} else null
+val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: keystoreProps.getProperty("storePassword")?.trim().orEmpty()
+val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: keystoreProps.getProperty("keyAlias")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: keystoreProps.getProperty("keyPassword")?.trim().orEmpty()
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    releaseKeystoreFile.exists() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
+
+if (providers.gradleProperty("requireReleaseSigning").orNull == "true" && !hasReleaseSigning) {
+    error("Release signing credentials are missing or the keystore cannot be found. Set ANDROID_KEYSTORE_BASE64/ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD.")
+}
+
+gradle.taskGraph.whenReady {
+    val buildingRelease = allTasks.any { it.project == project && it.name.contains("Release") }
+    if (buildingRelease && !hasReleaseSigning) {
+        error(
+            "Release APK signing credentials are missing. Provide ANDROID_KEYSTORE_PATH (or ANDROID_KEYSTORE_BASE64 decoded in CI), " +
+                "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD (or android/keystore.properties).",
+        )
+    }
+}
+
+val appVersionName = providers.gradleProperty("appVersion").orElse("0.1.2").get()
+val appVersionCode = providers.gradleProperty("versionCode").orElse("1002").get().toInt()
 
 android {
     namespace = "com.plico.app"
@@ -12,15 +57,44 @@ android {
         applicationId = "com.plico.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
+        release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            ndk { abiFilters += listOf("arm64-v8a") }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/richEditorAssets"))
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
@@ -31,11 +105,12 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3:1.5.0-alpha04")
-    implementation("dev.chrisbanes.haze:haze:1.7.1")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("com.google.android.gms:play-services-auth:22.0.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("net.i2p.crypto:eddsa:0.3.0")
 }
 
 val desktopProject = rootDir.parentFile.resolve("desktop")
