@@ -19,9 +19,10 @@ import {
 import type { EditorServices } from "./RichEditor";
 const RichEditor = lazy(() => import("./RichEditor").then(module => ({ default: module.RichEditor })));
 import "./fonts.css";
-import "./style.css";
+import "./tokens.css";
+import "./layout.css";
+import "./components.css";
 import "./editor.css";
-import "./theme.css";
 
 type ModalState =
   | { kind: "settings" | "folder" | "empty_bin" }
