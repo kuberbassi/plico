@@ -579,7 +579,7 @@ private fun SyncSlide(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                "Offline SQLite · connect anytime in Settings",
+                                "Stored on this device · connect anytime in Settings",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

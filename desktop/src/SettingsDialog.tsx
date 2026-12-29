@@ -82,7 +82,7 @@ export function SettingsDialog({
       a.download = `plico-backup-${new Date().toISOString().slice(0, 10)}.plico.gz`;
       document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
       setBackupNotice(
-        `Exported ${formatBytes(res.compressedBytes)} (${res.savedPercent}% smaller than ${formatBytes(res.rawBytes)}). SHA-256 verified, secrets excluded.`,
+        `Exported ${formatBytes(res.compressedBytes)} (${res.savedPercent}% smaller than ${formatBytes(res.rawBytes)}). Secrets excluded.`,
       );
     } catch (error) {
       report(error);
@@ -240,7 +240,7 @@ export function SettingsDialog({
             <span className="settings-icon"><ShieldCheck size={20} /></span>
             <div>
               <h3>Backup &amp; storage</h3>
-              <p>Gzip-compressed, SHA-256 verified backups. Secrets are excluded.</p>
+              <p>Compressed local backups. API keys and tokens are excluded.</p>
             </div>
           </div>
           <div className="setting-actions">

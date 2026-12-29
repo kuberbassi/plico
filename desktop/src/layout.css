@@ -207,9 +207,10 @@ kbd {
 .notes-list .note-card { min-height: 0; padding: 14px 16px 12px; }
 .notes-list .note-card .note-preview { max-height: 36px; min-height: 0; }
 .page-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.sort-select { appearance: none; height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--popover); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
-.sort-select option { background: var(--popover); color: var(--ink); }
-.sort-select:hover { border-color: color-mix(in srgb, var(--accent-text) 45%, var(--line)); }
+.sort-control { width: auto; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--popover); color: var(--ink); font-size: 12.5px; font-weight: 500; gap: 7px; white-space: nowrap; }
+.sort-control span { flex: 0 0 auto; }
+.sort-control:hover { border-color: color-mix(in srgb, var(--accent-text) 45%, var(--line)); background: var(--popover); }
+.sort-control[aria-expanded="true"] { border-color: var(--accent-text); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent), transparent 82%); }
 .layout-toggle { display: inline-flex; padding: 3px; border-radius: 999px; border: 1px solid var(--line); background: var(--popover); gap: 2px; }
 .layout-toggle button { width: 30px; height: 28px; border: 0; border-radius: 999px; background: transparent; color: var(--secondary); display: grid; place-items: center; cursor: pointer; padding: 0; }
 .layout-toggle button:hover { color: var(--ink); }
@@ -253,7 +254,9 @@ kbd {
 .stack-row:hover .row-options, .stack-row:focus-within .row-options, .folder-row:hover .row-options, .folder-row:focus-within .row-options, .row-options:focus-visible { opacity: 1; }
 
 .note-preview { display: flex; flex-direction: column; align-items: stretch; gap: 4px; max-height: 80px; min-height: 39px; min-width: 0; max-width: 100%; overflow: hidden; width: 100%; white-space: normal; color: var(--secondary); text-align: left; line-height: 1.35; font-size: 12px; }
-.preview-line { display: flex; align-items: baseline; gap: 5px; min-height: 16px; min-width: 0; max-width: 100%; overflow: hidden; }
+.preview-line { display: flex; align-items: center; gap: 5px; min-height: 16px; min-width: 0; max-width: 100%; overflow: hidden; }
+.preview-site-icon { width: 13px !important; height: 13px !important; flex: 0 0 13px; }
+.preview-embed { color: var(--ink); font-weight: 500; }
 .note-preview .preview-line > span:last-child { display: block; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .preview-heading { font-weight: 650; color: var(--ink); }
 .preview-task { align-items: center; }
@@ -262,7 +265,11 @@ kbd {
 .preview-bullet-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--muted); flex: 0 0 4px; align-self: center; margin-inline: 4px; }
 .preview-quote { color: var(--muted); font-style: italic; }
 .preview-code code, .preview-code { font-family: var(--font-mono); }
-.preview-line mark { background: color-mix(in srgb, #eed77f, var(--page) 35%); color: var(--ink); border-radius: 3px; }
+.preview-line mark { background: #f1d98b; color: #241e0d; border-radius: 3px; padding: 0 2px; }
+:root[data-theme="dark"] .preview-line mark { background: #52451e; color: #f8ecc7; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .preview-line mark { background: #52451e; color: #f8ecc7; }
+}
 .note-preview-empty { font-size: 12px; color: var(--muted); min-height: 39px; }
 
 .empty-card {
@@ -341,9 +348,9 @@ kbd {
 .document-title::placeholder { color: var(--muted); opacity: 0.85; }
 .document-title:focus-visible { outline: none; }
 .document-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 28px; min-height: 24px; }
-.meta-date-picker { position: relative; display: inline-flex; align-items: center; padding: 3px 8px; margin: -3px -8px; border-radius: 999px; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-.meta-date-picker:hover { background: var(--selected); color: var(--ink); }
-.meta-date-picker input[type="date"] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.meta-date-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; margin: -4px 0 -4px -10px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+.meta-date-chip:hover, .meta-date-chip[aria-expanded="true"] { background: var(--raised); border-color: var(--line); color: var(--ink); }
+.meta-date-chip svg { color: var(--secondary); }
 .document-meta button { color: var(--secondary); font-size: 11px; margin-left: 4px; }
 .editor-loading { min-height: 160px; }
 

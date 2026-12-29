@@ -4,6 +4,7 @@ import { FloatingPanel, type PopupAnchor } from "./FloatingPanel";
 import { NotePreview } from "./NotePreview";
 import { ContextMenu, pasteFromClipboard, type ContextAction } from "./ContextMenu";
 import { FolderDialog, ReminderDialog } from "./Dialogs";
+import { DateOnlyField, SelectField } from "./ReminderFields";
 import { SettingsDialog } from "./SettingsDialog";
 import { titleOf, type Item, type Kind, type SettingsData, type ThemeMode } from "./types";
 import { createRoot } from "react-dom/client";
@@ -37,8 +38,28 @@ async function core<T>(op: string, args: Record<string, unknown> = {}): Promise<
 }
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const dateLabel = (ms: number) => shortDate.format(ms);
+const fullYearDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+const dateLabel = (ms: number) => {
+  const d = new Date(ms);
+  return d.getFullYear() === new Date().getFullYear() ? shortDate.format(d) : fullYearDate.format(d);
+};
 const countLabel = (count: number, singular: string) => `${count} ${singular}${count === 1 ? "" : "s"}`;
+
+type SortOption = "created-desc" | "created-asc" | "updated-desc" | "updated-asc" | "title-asc" | "title-desc";
+const SORT_OPTIONS: { value: SortOption; label: string; short: string }[] = [
+  { value: "created-desc", label: "Date created (newest)", short: "Created ↓" },
+  { value: "created-asc", label: "Date created (oldest)", short: "Created ↑" },
+  { value: "updated-desc", label: "Last edited (newest)", short: "Edited ↓" },
+  { value: "updated-asc", label: "Last edited (oldest)", short: "Edited ↑" },
+  { value: "title-asc", label: "Title (A–Z)", short: "Title A–Z" },
+  { value: "title-desc", label: "Title (Z–A)", short: "Title Z–A" },
+];
+function normalizeSort(raw: string | null): SortOption {
+  if (raw === "updated") return "updated-desc";
+  if (raw === "title") return "title-asc";
+  if (SORT_OPTIONS.some(o => o.value === raw)) return raw as SortOption;
+  return "created-desc";
+}
 
 const nav = [
   { id: "all", label: "All items", icon: BookOpenText },
@@ -85,12 +106,9 @@ function App() {
   const [notice, setNotice] = useState("");
   const [showNav, setShowNav] = useState(() => localStorage.getItem("plico-rail") !== "compact");
   const [notesLayout, setNotesLayout] = useState<"grid" | "list">(() => (localStorage.getItem("plico-notes-layout") === "list" ? "list" : "grid"));
-  const [sortBy, setSortBy] = useState<"created" | "updated" | "title">(() => {
-    const saved = localStorage.getItem("plico-notes-sort");
-    return saved === "updated" || saved === "title" ? saved : "created";
-  });
+  const [sortBy, setSortBy] = useState<SortOption>(() => normalizeSort(localStorage.getItem("plico-notes-sort")));
   const setLayoutMode = (next: "grid" | "list") => { setNotesLayout(next); localStorage.setItem("plico-notes-layout", next); };
-  const setSortMode = (next: "created" | "updated" | "title") => { setSortBy(next); localStorage.setItem("plico-notes-sort", next); };
+  const setSortMode = (next: SortOption) => { setSortBy(next); localStorage.setItem("plico-notes-sort", next); };
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("plico-theme");
     return saved === "light" || saved === "dark" ? saved : "system";
@@ -412,8 +430,11 @@ function App() {
         .slice()
         .sort((a, b) => {
           if (view === "recent") return (b.openedAt ?? 0) - (a.openedAt ?? 0);
-          if (sortBy === "updated") return b.updatedAt - a.updatedAt || b.id.localeCompare(a.id);
-          if (sortBy === "title") return titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base" }) || b.createdAt - a.createdAt;
+          if (sortBy === "created-asc") return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+          if (sortBy === "updated-desc") return b.updatedAt - a.updatedAt || b.id.localeCompare(a.id);
+          if (sortBy === "updated-asc") return a.updatedAt - b.updatedAt || a.id.localeCompare(b.id);
+          if (sortBy === "title-asc") return titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base" }) || b.createdAt - a.createdAt;
+          if (sortBy === "title-desc") return titleOf(b).localeCompare(titleOf(a), undefined, { sensitivity: "base" }) || b.createdAt - a.createdAt;
           return b.createdAt - a.createdAt || b.id.localeCompare(a.id);
         }),
     [query, results, view, items, currentFolder, sortBy],
@@ -678,26 +699,13 @@ function App() {
                   {activeItem.kind !== "folder" && (
                     <>
                       <div className="document-meta">
-                        <label className="meta-date-picker" title="Change created date">
-                          <span>Created {dateLabel(activeItem.createdAt)}</span>
-                          <input
-                            type="date"
-                            aria-label="Change created date"
-                            value={(() => {
-                              const d = new Date(activeItem.createdAt);
-                              return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                            })()}
-                            onChange={event => {
-                              const raw = event.target.value;
-                              if (!raw) return;
-                              const [y, m, d] = raw.split("-").map(Number);
-                              if (!y || !m || !d) return;
-                              const next = new Date(activeItem.createdAt);
-                              next.setFullYear(y, m - 1, d);
-                              update(activeItem.id, { createdAt: next.getTime() });
-                            }}
-                          />
-                        </label>
+                        <DateOnlyField
+                          value={activeItem.createdAt}
+                          label="Change created date"
+                          triggerText={`Created ${dateLabel(activeItem.createdAt)}`}
+                          className="meta-date-chip"
+                          onChange={createdAt => update(activeItem.id, { createdAt })}
+                        />
                         <span className="meta-dot" />
                         <span>Updated {dateLabel(activeItem.updatedAt)}</span>
                         <span className="meta-dot" />
@@ -731,11 +739,15 @@ function App() {
                     <div className="page-controls">
                       {view !== "bin" && view !== "todos" && (
                         <>
-                          <select className="sort-select" aria-label="Sort items" value={sortBy} onChange={e => setSortMode(e.target.value as "created" | "updated" | "title")}>
-                            <option value="created">Date created</option>
-                            <option value="updated">Last edited</option>
-                            <option value="title">Title</option>
-                          </select>
+                          <SelectField
+                            value={sortBy}
+                            label="Sort items"
+                            className="sort-control"
+                            displayLabel={SORT_OPTIONS.find(o => o.value === sortBy)?.short ?? "Created ↓"}
+                            menuWidth={218}
+                            options={SORT_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                            onChange={next => setSortMode(next as SortOption)}
+                          />
                           <div className="layout-toggle" role="group" aria-label="Notes layout">
                             <button type="button" className={notesLayout === "grid" ? "active" : ""} title="Grid view" aria-label="Grid view" aria-pressed={notesLayout === "grid"} onClick={() => setLayoutMode("grid")}><SquaresFour size={16} /></button>
                             <button type="button" className={notesLayout === "list" ? "active" : ""} title="List view" aria-label="List view" aria-pressed={notesLayout === "list"} onClick={() => setLayoutMode("list")}><Rows size={16} /></button>

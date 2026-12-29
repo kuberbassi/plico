@@ -1,5 +1,6 @@
 package com.plico.app
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -30,13 +37,78 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private data class PreviewLine(val text:String,val type:String,val checked:Boolean=false,val level:Int=0,val prefix:String="")
+private data class PreviewLine(val text:String,val type:String,val checked:Boolean=false,val level:Int=0,val prefix:String="",val site:String?=null)
 private val previewTask=Regex("^[-*+]\\s+\\[([ xX])]\\s*(.*)$")
 private val previewHeading=Regex("^(#{1,6})\\s+(.+)$")
 private val previewBullet=Regex("^[-*+]\\s+(.+)$")
 private val previewOrdered=Regex("^(\\d+[.)])\\s+(.+)$")
 private val previewEmbed=Regex("^:::embed\\s+\\{([^}]*)\\}\\s*:::$")
 private val inlineMark=Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|==[^=]+==|`[^`]+`|\\*[^*]+\\*|_[^_]+_)")
+private val mdLinkUrl=Regex("\\[[^]]+]\\(((?:https?://|attachment:)[^)]+)\\)")
+private val bareHttpUrl=Regex("https?://[^\\s)]+")
+
+private fun detectSite(raw:String):String? {
+    if(raw.startsWith("attachment:"))return "attachment"
+    val host=runCatching{android.net.Uri.parse(raw).host?.removePrefix("www.")?.lowercase().orEmpty()}.getOrDefault("")
+    return when {
+        host.isBlank()->null
+        host=="youtu.be"||host.endsWith("youtube.com")->"youtube"
+        host=="github.com"||host.endsWith(".github.com")||host.endsWith(".github.io")->"github"
+        host.endsWith("notion.so")||host.endsWith("notion.site")->"notion"
+        host.endsWith("google.com")||host=="goo.gl"||host.endsWith("withgoogle.com")->"google"
+        host.endsWith("udemy.com")->"udemy"
+        host.endsWith("reddit.com")||host=="redd.it"->"reddit"
+        host=="x.com"||host.endsWith("twitter.com")->"x"
+        host.endsWith("discord.com")||host=="discord.gg"->"discord"
+        host.endsWith("figma.com")->"figma"
+        host.endsWith("spotify.com")->"spotify"
+        else->"web"
+    }
+}
+
+private fun firstSite(text:String):String? {
+    mdLinkUrl.find(text)?.groupValues?.get(1)?.let{return detectSite(it)}
+    bareHttpUrl.find(text)?.value?.let{return detectSite(it)}
+    return null
+}
+
+@Composable
+private fun PreviewSiteBadge(site:String,modifier:Modifier=Modifier.size(13.dp)) {
+    when(site){
+        "youtube"->Canvas(modifier){
+            drawRoundRect(Color(0xFFFF0033),topLeft=Offset(0f,size.height*0.18f),size=Size(size.width,size.height*0.64f),cornerRadius=CornerRadius(size.width*0.22f,size.width*0.22f))
+            val tri=Path().apply{
+                moveTo(size.width*0.41f,size.height*0.33f)
+                lineTo(size.width*0.67f,size.height*0.5f)
+                lineTo(size.width*0.41f,size.height*0.67f)
+                close()
+            }
+            drawPath(tri,Color.White)
+        }
+        "reddit"->Canvas(modifier){
+            drawCircle(Color(0xFFFF4500))
+            drawCircle(Color.White,radius=size.minDimension*0.11f,center=Offset(size.width*0.36f,size.height*0.48f))
+            drawCircle(Color.White,radius=size.minDimension*0.11f,center=Offset(size.width*0.64f,size.height*0.48f))
+        }
+        "spotify"->Canvas(modifier){
+            drawCircle(Color(0xFF1DB954))
+            drawLine(Color.Black,Offset(size.width*0.26f,size.height*0.42f),Offset(size.width*0.74f,size.height*0.42f),strokeWidth=size.minDimension*0.09f)
+            drawLine(Color.Black,Offset(size.width*0.30f,size.height*0.60f),Offset(size.width*0.70f,size.height*0.60f),strokeWidth=size.minDimension*0.09f)
+        }
+        "discord"->Canvas(modifier){drawRoundRect(Color(0xFF5865F2),cornerRadius=CornerRadius(size.width*0.28f,size.width*0.28f))}
+        "udemy"->Canvas(modifier){drawRoundRect(Color(0xFFA435F0),cornerRadius=CornerRadius(size.width*0.24f,size.width*0.24f))}
+        "figma"->Canvas(modifier){drawCircle(Color(0xFFF24E1E))}
+        "google"->Canvas(modifier){drawCircle(Color(0xFF4285F4))}
+        "notion"->Canvas(modifier){
+            drawRoundRect(Color.White,cornerRadius=CornerRadius(size.width*0.2f,size.width*0.2f))
+            drawRoundRect(Color(0xFF222222),style=Stroke(width=size.minDimension*0.1f),cornerRadius=CornerRadius(size.width*0.2f,size.width*0.2f))
+        }
+        "github"->PhIcon(R.drawable.ph_github_logo,modifier=modifier,tint=MaterialTheme.colorScheme.onSurface)
+        "attachment"->PhIcon(R.drawable.ph_paperclip,modifier=modifier,tint=MaterialTheme.colorScheme.primary)
+        "x"->PhIcon(R.drawable.ph_x,modifier=modifier,tint=MaterialTheme.colorScheme.onSurface)
+        else->PhIcon(R.drawable.ph_link_simple,modifier=modifier,tint=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 private fun shortUrlPreview(raw:String):String = runCatching {
     val uri=android.net.Uri.parse(raw)
@@ -74,7 +146,7 @@ private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = bu
             val attrs=embed.groupValues[1]
             val title=Regex("\\btitle=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
             val url=Regex("\\burl=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
-            add(PreviewLine(title?.takeIf{it.isNotBlank()}?:url?.let(::shortUrlPreview)?:"Embedded link","text"))
+            add(PreviewLine(title?.takeIf{it.isNotBlank()}?:url?.let(::shortUrlPreview)?:"Embedded link","embed",site=url?.let(::detectSite)?:"web"))
             if(size>=maxLines)break
             continue
         }
@@ -86,12 +158,12 @@ private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = bu
         val ordered=previewOrdered.matchEntire(line)
         val next=when {
             fenced->PreviewLine(line,"code")
-            task!=null->PreviewLine(task.groupValues[2],"task",task.groupValues[1].equals("x",true))
-            heading!=null->PreviewLine(heading.groupValues[2],"heading",level=heading.groupValues[1].length.coerceAtMost(3))
-            bullet!=null->PreviewLine(bullet.groupValues[1],"bullet")
-            ordered!=null->PreviewLine(ordered.groupValues[2],"ordered",prefix=ordered.groupValues[1])
-            line.startsWith(">")->PreviewLine(line.removePrefix(">").trim(),"quote")
-            else->PreviewLine(line.trim('|').replace(Regex("\\s*\\|\\s*"),"  |  "),"text")
+            task!=null->PreviewLine(task.groupValues[2],"task",task.groupValues[1].equals("x",true),site=firstSite(task.groupValues[2]))
+            heading!=null->PreviewLine(heading.groupValues[2],"heading",level=heading.groupValues[1].length.coerceAtMost(3),site=firstSite(heading.groupValues[2]))
+            bullet!=null->PreviewLine(bullet.groupValues[1],"bullet",site=firstSite(bullet.groupValues[1]))
+            ordered!=null->PreviewLine(ordered.groupValues[2],"ordered",prefix=ordered.groupValues[1],site=firstSite(ordered.groupValues[2]))
+            line.startsWith(">")->line.removePrefix(">").trim().let{PreviewLine(it,"quote",site=firstSite(it))}
+            else->line.trim('|').replace(Regex("\\s*\\|\\s*"),"  |  ").let{PreviewLine(it,"text",site=firstSite(it))}
         }
         add(next)
         if(size>=maxLines)break
@@ -101,6 +173,7 @@ private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = bu
 private fun formatInlineMarkdown(raw:String, codeBg:androidx.compose.ui.graphics.Color?=null):AnnotatedString {
     val plain=raw
         .replace("&amp;","&")
+        .replace(Regex("(?i)</?(?:span|mark|aside|div|u|sub|sup)\\b[^>]*>"),"")
         .replace(Regex("\\\\([_*~`\\[\\]()#+\\-])"),"$1")
         .replace(Regex("!\\[([^]]*)]\\([^)]*\\)")){it.groupValues[1].ifBlank{"Image"}}
         .replace(Regex("\\[([^]]+)]\\([^)]*\\)"),"$1")
@@ -131,12 +204,13 @@ internal fun NotePreview(markdown:String,modifier:Modifier=Modifier){
         if(lines.isEmpty())Text("Empty note",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
         lines.forEach{line->
             val text=remember(line){formatInlineMarkdown(line.text)}
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 if(line.type=="task")PhIcon(if(line.checked)R.drawable.ph_check_square else R.drawable.ph_square,modifier=Modifier.size(14.dp),tint=colors.primary)
-                if(line.type=="bullet"||line.type=="ordered")Text(if(line.type=="bullet")"\u2022" else line.prefix,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                if((line.type=="bullet"||line.type=="ordered")&&line.site==null)Text(if(line.type=="bullet")"\u2022" else line.prefix,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                if(line.site!=null)PreviewSiteBadge(line.site,Modifier.size(13.dp))
                 Text(text,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,
-                    color=if(line.type=="heading")colors.onSurface else colors.onSurfaceVariant,
-                    fontWeight=if(line.type=="heading")FontWeight.SemiBold else null,
+                    color=if(line.type=="heading"||line.type=="embed")colors.onSurface else colors.onSurfaceVariant,
+                    fontWeight=if(line.type=="heading"||line.type=="embed")FontWeight.SemiBold else null,
                     textDecoration=if(line.checked)TextDecoration.LineThrough else null,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
             }

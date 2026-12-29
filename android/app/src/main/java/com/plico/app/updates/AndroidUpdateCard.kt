@@ -64,7 +64,7 @@ fun AndroidUpdateCard() {
     var checking by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var lastCheckAtMs by remember { mutableLongStateOf(0L) }
-    var message by remember { mutableStateOf("Version v${BuildConfig.VERSION_NAME} • Checks GitHub Releases every 6 hours.") }
+    var message by remember { mutableStateOf("Version v${BuildConfig.VERSION_NAME} • Checks for updates automatically.") }
     var isError by remember { mutableStateOf(false) }
 
     suspend fun installApk(apk: File) {
@@ -87,7 +87,7 @@ fun AndroidUpdateCard() {
         lastCheckAtMs = now
         checking = true
         isError = false
-        message = "Checking GitHub Releases..."
+        message = "Checking for updates..."
         scope.launch {
             try {
                 val found = withContext(Dispatchers.IO) { manager.checkForUpdate() }
@@ -114,7 +114,7 @@ fun AndroidUpdateCard() {
         if (checking || downloading) return
         downloading = true
         isError = false
-        message = "Downloading & verifying v${target.version}..."
+        message = "Downloading v${target.version}..."
         scope.launch {
             try {
                 val apk = downloadedApk ?: withContext(Dispatchers.IO) { manager.downloadAndVerify(target) }

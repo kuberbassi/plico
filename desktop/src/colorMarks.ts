@@ -1,4 +1,5 @@
-import { Mark, mergeAttributes } from "@tiptap/core";
+import { Mark, getStyleProperty, isValidCSSStyleValue, mergeAttributes } from "@tiptap/core";
+import Highlight from "@tiptap/extension-highlight";
 
 export type ColorSwatch = { id: string; label: string; value: string };
 
@@ -20,7 +21,39 @@ export const HIGHLIGHT_SWATCHES: ColorSwatch[] = [
   { id: "violet", label: "Violet", value: "#d7c4f7" },
 ];
 
+const HIGHLIGHT_ID_BY_HEX = new Map(
+  HIGHLIGHT_SWATCHES.filter((s) => s.value).map((s) => [s.value.toLowerCase(), s.id]),
+);
+
 const ALLOWED_TEXT_COLORS = new Set(TEXT_SWATCHES.map((s) => s.value).filter(Boolean));
+
+/**
+ * Custom Highlight extension that intentionally omits TipTap's inline `color: inherit`
+ * so theme-aware high-contrast ink always applies in both light and dark modes.
+ */
+export const PlicoHighlight = Highlight.extend({
+  addAttributes() {
+    if (!this.options.multicolor) return {};
+    return {
+      color: {
+        default: null,
+        parseHTML: (element: HTMLElement) =>
+          element.getAttribute("data-color") ||
+          getStyleProperty(element, "background-color") ||
+          element.style.backgroundColor ||
+          null,
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const raw = String(attributes.color ?? "").trim();
+          if (!raw || !isValidCSSStyleValue(raw)) return {};
+          const hlId = HIGHLIGHT_ID_BY_HEX.get(raw.toLowerCase());
+          return hlId
+            ? { "data-color": raw.toLowerCase(), "data-hl": hlId }
+            : { "data-color": raw, style: `background-color: ${raw}` };
+        },
+      },
+    };
+  },
+});
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {

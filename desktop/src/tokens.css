@@ -10,38 +10,38 @@
   font-size: 14px;
   color-scheme: light;
 
-  --page: #ffffff;
-  --sidebar: rgba(255, 255, 255, 0.92);
-  --popover: #ffffff;
-  --raised: #f1f4fa;
-  --selected: #e6ecff;
-  --ink: #141923;
-  --secondary: #485163;
-  --muted: #667085;
-  --accent: #3b6ef5;
-  --accent-hover: #2d5be3;
-  --accent-text: #2a5be0;
+  --page: #f5f7fc;
+  --sidebar: rgba(239, 243, 250, 0.96);
+  --popover: #f8faff;
+  --raised: #e6ebf5;
+  --selected: #dbe4fb;
+  --ink: #111827;
+  --secondary: #3b465c;
+  --muted: #5b667d;
+  --accent: #3162e8;
+  --accent-hover: #2653d4;
+  --accent-text: #2250d4;
   --accent-ink: #ffffff;
-  --line: rgba(20, 25, 35, 0.09);
+  --line: rgba(15, 23, 42, 0.11);
   --danger: #c43b43;
-  --task: #0c8a72;
-  --task-bg: #daf5ec;
-  --note-bg: #e7eeff;
+  --task: #0b7d67;
+  --task-bg: #d4f0e6;
+  --note-bg: #e0e8fc;
 
-  --card-shadow: 0 10px 28px -14px rgba(30, 58, 138, 0.16), 0 1px 3px rgba(20, 25, 35, 0.05);
-  --card-shadow-hover: 0 16px 36px -14px rgba(30, 58, 138, 0.24), 0 2px 6px rgba(20, 25, 35, 0.06);
-  --btn-shadow: 0 8px 20px -6px rgba(59, 110, 245, 0.5);
-  --grain-opacity: 0.34;
+  --card-shadow: 0 8px 24px -14px rgba(30, 58, 138, 0.18), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --card-shadow-hover: 0 14px 32px -14px rgba(30, 58, 138, 0.25), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --btn-shadow: 0 8px 18px -6px rgba(49, 98, 232, 0.44);
+  --grain-opacity: 0.22;
   --grain-blend: soft-light;
   --backdrop-ink: #0f172a;
-  --backdrop-sub: rgba(15, 23, 42, 0.80);
+  --backdrop-sub: rgba(15, 23, 42, 0.72);
   --canvas-bg:
-    radial-gradient(92% 72% at 50% 106%, #c6e3ff 0%, rgba(198, 227, 255, 0) 60%),
-    radial-gradient(62% 62% at 6% 10%, #4666f0 0%, rgba(70, 102, 240, 0) 58%),
-    radial-gradient(62% 60% at 94% 12%, #5576f6 0%, rgba(85, 118, 246, 0) 56%),
-    radial-gradient(58% 58% at 18% 68%, #6e94fb 0%, rgba(110, 148, 251, 0) 55%),
-    radial-gradient(66% 58% at 86% 80%, #86aaff 0%, rgba(134, 170, 255, 0) 58%),
-    linear-gradient(178deg, #5273f2 0%, #7194f9 48%, #a6c4ff 100%);
+    radial-gradient(92% 72% at 50% 106%, #e7efff 0%, rgba(231, 239, 255, 0) 62%),
+    radial-gradient(62% 62% at 6% 10%, #a9c1fb 0%, rgba(169, 193, 251, 0) 58%),
+    radial-gradient(62% 60% at 94% 12%, #b6cbfc 0%, rgba(182, 203, 252, 0) 56%),
+    radial-gradient(58% 58% at 18% 68%, #c4d5fc 0%, rgba(196, 213, 252, 0) 55%),
+    radial-gradient(66% 58% at 86% 80%, #d2dffd 0%, rgba(210, 223, 253, 0) 58%),
+    linear-gradient(178deg, #b8cdfc 0%, #cddbfa 48%, #e1eafe 100%);
   color: var(--ink);
   background: var(--page);
 }

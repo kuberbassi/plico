@@ -60,6 +60,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import android.content.res.Configuration
@@ -85,11 +90,11 @@ import java.util.Calendar
 import java.util.Date
 
 private val light = lightColorScheme(
-    primary=Color(0xFF3B6EF5),onPrimary=Color.White,primaryContainer=Color(0xFFE6ECFF),
-    onPrimaryContainer=Color(0xFF2A5BE0),secondaryContainer=Color(0xFFDAF5EC),
-    onSecondaryContainer=Color(0xFF0C8A72),background=Color(0xFFEEF2FF),surface=Color(0xFFFFFFFF),
-    surfaceContainer=Color(0xFFFFFFFF),surfaceContainerLow=Color(0xFFFFFFFF),onSurface=Color(0xFF141923),
-    onSurfaceVariant=Color(0xFF485163),outline=Color(0xFFE0E5F0)
+    primary=Color(0xFF3162E8),onPrimary=Color.White,primaryContainer=Color(0xFFDBE4FB),
+    onPrimaryContainer=Color(0xFF2250D4),secondaryContainer=Color(0xFFD4F0E6),
+    onSecondaryContainer=Color(0xFF0B7D67),background=Color(0xFFE1EAFE),surface=Color(0xFFF5F7FC),
+    surfaceContainer=Color(0xFFEEF2F9),surfaceContainerLow=Color(0xFFF8FAFF),onSurface=Color(0xFF111827),
+    onSurfaceVariant=Color(0xFF475569),outline=Color(0xFFC8D3E6)
 )
 private val dark = darkColorScheme(
     primary=Color(0xFF386EED),onPrimary=Color.White,primaryContainer=Color(0xFF252B3B),
@@ -189,6 +194,8 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
     val context=LocalContext.current
     val prefs=remember{context.getSharedPreferences("plico",Context.MODE_PRIVATE)}
     var showOnboarding by remember{mutableStateOf(!prefs.getBoolean("onboarded",false))}
+    var notesLayout by remember{mutableStateOf(prefs.getString("notes_layout","grid")?:"grid")}
+    var sortBy by remember{mutableStateOf(when(prefs.getString("notes_sort","created-desc")){"updated"->"updated-desc";"title"->"title-asc";"created"->"created-desc";else->prefs.getString("notes_sort","created-desc")?:"created-desc"})}
     val scope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
     var entries by remember { mutableStateOf<List<Item>>(emptyList()) }
@@ -442,9 +449,17 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                                 else->!it.archived&&it.folder==page
                             }
                         }).let { collection ->
-                            if(page=="recent")collection.sortedByDescending{it.opened?:0L}
-                            else collection.sortedWith(compareByDescending<Item>{it.created}.thenByDescending{it.id})
+                            when {
+                                page=="recent" -> collection.sortedByDescending{it.opened?:0L}
+                                sortBy=="created-asc" -> collection.sortedWith(compareBy<Item>{it.created}.thenBy{it.id})
+                                sortBy=="updated-desc" || sortBy=="updated" -> collection.sortedWith(compareByDescending<Item>{it.updated}.thenByDescending{it.id})
+                                sortBy=="updated-asc" -> collection.sortedWith(compareBy<Item>{it.updated}.thenBy{it.id})
+                                sortBy=="title-asc" || sortBy=="title" -> collection.sortedWith(compareBy<Item>{it.displayTitle.lowercase()}.thenByDescending{it.created})
+                                sortBy=="title-desc" -> collection.sortedWith(compareByDescending<Item>{it.displayTitle.lowercase()}.thenByDescending{it.created})
+                                else -> collection.sortedWith(compareByDescending<Item>{it.created}.thenByDescending{it.id})
+                            }
                         }}
+                        val binCount=remember(entries){entries.count{it.trashedAt!=null}}
                         val folderShelf = remember(query,page,folders,currentFolder){if(query.isBlank()&&(page=="all"||currentFolder!=null))folders.filter{it.folder==currentFolder?.id}else emptyList()}
                         androidx.compose.animation.AnimatedVisibility(
                             visible=initialLoaded,
@@ -462,7 +477,20 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                             onMove={action(it,"move")},onDelete={action(it,"delete")},
                             onNewTodo={target->create("todo","",target.folder)},onFocusHandled={focusTodo=null},
                             onReorder={ids->reorderFolders(currentFolder?.id,ids)},
+                            onReorderTodos={reordered->
+                                val top=maxOf(reordered.maxOfOrNull{it.created}?:0L,System.currentTimeMillis())
+                                reordered.forEachIndexed{idx,todo->
+                                    val nextCreated=top-idx
+                                    if(todo.created!=nextCreated)patch(todo.id,obj("createdAt" to nextCreated))
+                                }
+                            },
                             onFolderOptions={folderMenu=it},
+                            notesLayout=notesLayout,
+                            onNotesLayout={next->notesLayout=next;prefs.edit().putString("notes_layout",next).apply()},
+                            sortBy=sortBy,
+                            onSortBy={next->sortBy=next;prefs.edit().putString("notes_sort",next).apply()},
+                            binCount=binCount,
+                            onEmptyBin={dialog="empty_bin"},
                             isDark=isDark,onToggleTheme={onThemeMode(if(isDark)"light" else "dark")},
                         )
                         }
@@ -640,6 +668,49 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                 }
             }
         }
+        "empty_bin" -> {
+            val dangerTint=if(LocalPlicoDark.current)Color(0xFFF87171) else Color(0xFFDC2626)
+            val dangerBg=Color(0xFFEF4444).copy(alpha=if(LocalPlicoDark.current)0.16f else 0.12f)
+            val binTotal=entries.count{it.trashedAt!=null}
+            ModalBottomSheet(
+                onDismissRequest={dialog=""},
+                shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),
+                containerColor=MaterialTheme.colorScheme.surface,
+            ){
+                Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        Box(Modifier.size(42.dp).clip(PlicoSquircle(14.dp)).background(dangerBg),contentAlignment=Alignment.Center){
+                            PhIcon(R.drawable.ph_trash,modifier=Modifier.size(20.dp),tint=dangerTint)
+                        }
+                        Column(Modifier.weight(1f)){
+                            Text("Empty bin?",fontFamily=PlicoDisplayFont,fontSize=22.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface)
+                            Text("Permanently delete $binTotal ${if(binTotal==1)"note" else "notes"} from the bin.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Text("This cannot be undone. Notes and attachments in the bin will be removed from all synced devices.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
+                        TextButton(onClick={dialog=""}){Text("Cancel")}
+                        Spacer(Modifier.weight(1f))
+                        Button(
+                            shape=RoundedCornerShape(50),
+                            colors=ButtonDefaults.buttonColors(containerColor=dangerTint,contentColor=Color.White),
+                            onClick={
+                                dialog=""
+                                scope.launch {
+                                    try {
+                                        withContext(io){Core.call(context,"empty_bin")}
+                                        refresh()
+                                        snackbar.showSnackbar("Bin emptied.")
+                                    } catch(e:Exception){ error(e) }
+                                }
+                            },
+                        ){
+                            Text("Empty bin",Modifier.padding(horizontal=8.dp))
+                        }
+                    }
+                }
+            }
+        }
         "revision" -> revision?.let{candidate->
             var proposal by remember(candidate){mutableStateOf(candidate.proposed)}
             val sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -801,7 +872,14 @@ private fun WorkspaceContent(
     onCreate:(String)->Unit,onFolder:(Item)->Unit,onOpen:(Item)->Unit,onPatch:(Item,JSONObject)->Unit,
     onReminder:(Item)->Unit,onMove:(Item)->Unit,onDelete:(Item)->Unit,onNewTodo:(Item)->Unit,onFocusHandled:()->Unit,
     onReorder:suspend (List<String>)->Boolean,
+    onReorderTodos:(List<Item>)->Unit,
     onFolderOptions:(Item)->Unit,
+    notesLayout:String,
+    onNotesLayout:(String)->Unit,
+    sortBy:String,
+    onSortBy:(String)->Unit,
+    binCount:Int,
+    onEmptyBin:()->Unit,
     isDark:Boolean,onToggleTheme:()->Unit,
 ) {
     val titleEntries=if(subfolders.isEmpty())1 else 2
@@ -831,6 +909,83 @@ private fun WorkspaceContent(
                         Spacer(Modifier.height(5.dp))
                         Text(if(grouped)"${noteItems.size} ${if(noteItems.size==1)"note" else "notes"}, ${todoItems.size} ${if(todoItems.size==1)"todo" else "todos"}" else "${items.size} ${if(items.size==1)"item" else "items"}",style=MaterialTheme.typography.bodySmall,color=backdropSub)
                     }
+                    if(page=="bin"&&binCount>0){
+                        Button(
+                            onClick=onEmptyBin,
+                            shape=RoundedCornerShape(50),
+                            colors=ButtonDefaults.buttonColors(containerColor=if(LocalPlicoDark.current)Color(0xFFDC2626) else Color(0xFFB91C1C),contentColor=Color.White),
+                            contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp),
+                        ){
+                            PhIcon(R.drawable.ph_trash,tint=Color.White,modifier=Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Empty bin",style=MaterialTheme.typography.labelLarge)
+                        }
+                    } else if(page!="bin"&&page!="todos"){
+                        var sortMenu by remember{mutableStateOf(false)}
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            Box{
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha=.94f))
+                                        .border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.55f),RoundedCornerShape(50))
+                                        .clickable{sortMenu=true}.padding(horizontal=12.dp,vertical=7.dp),
+                                    verticalAlignment=Alignment.CenterVertically,
+                                    horizontalArrangement=Arrangement.spacedBy(5.dp),
+                                ){
+                                    Text(
+                                        when(sortBy){
+                                            "created-asc"->"Created ↑"
+                                            "updated-desc","updated"->"Edited ↓"
+                                            "updated-asc"->"Edited ↑"
+                                            "title-asc","title"->"Title A–Z"
+                                            "title-desc"->"Title Z–A"
+                                            else->"Created ↓"
+                                        },
+                                        style=MaterialTheme.typography.labelMedium,
+                                        color=MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded=sortMenu,
+                                    onDismissRequest={sortMenu=false},
+                                    shape=PlicoSquircle(18.dp),
+                                    shadowElevation=2.dp,
+                                    tonalElevation=0.dp,
+                                    containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border=BorderStroke(.75.dp,MaterialTheme.colorScheme.outline.copy(alpha=.65f)),
+                                ){
+                                    listOf(
+                                        "created-desc" to "Date created (newest)",
+                                        "created-asc" to "Date created (oldest)",
+                                        "updated-desc" to "Last edited (newest)",
+                                        "updated-asc" to "Last edited (oldest)",
+                                        "title-asc" to "Title (A–Z)",
+                                        "title-desc" to "Title (Z–A)",
+                                    ).forEach{(k,label)->
+                                        val selected=sortBy==k
+                                        DropdownMenuItem(
+                                            text={Text(label,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,color=if(selected)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)},
+                                            trailingIcon={if(selected)Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))},
+                                            onClick={sortMenu=false;onSortBy(k)},
+                                            modifier=Modifier.padding(horizontal=4.dp).clip(RoundedCornerShape(10.dp)).background(if(selected)MaterialTheme.colorScheme.primaryContainer.copy(alpha=.45f) else Color.Transparent),
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha=.9f))
+                                    .border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.5f),RoundedCornerShape(50))
+                                    .padding(3.dp),
+                                horizontalArrangement=Arrangement.spacedBy(2.dp),
+                            ){
+                                Box(Modifier.size(28.dp).clip(RoundedCornerShape(50)).background(if(notesLayout=="grid")MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable{onNotesLayout("grid")},contentAlignment=Alignment.Center){
+                                    PhIcon(R.drawable.ph_squares_four,"Grid view",Modifier.size(15.dp),tint=if(notesLayout=="grid")MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Box(Modifier.size(28.dp).clip(RoundedCornerShape(50)).background(if(notesLayout=="list")MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable{onNotesLayout("list")},contentAlignment=Alignment.Center){
+                                    PhIcon(R.drawable.ph_rows,"List view",Modifier.size(15.dp),tint=if(notesLayout=="list")MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
                     if(currentFolder!=null)ItemOptions(currentFolder,onOpen,onPatch,onReminder,onMove,onDelete)
                 }
             }
@@ -838,14 +993,27 @@ private fun WorkspaceContent(
                 FolderShelf(subfolders,onFolder,onReorder,Modifier.padding(bottom=8.dp),onOptions=onFolderOptions)
             }
             fun LazyGridScope.drawItems(entries:List<Item>){
-                items(entries,key={it.id},contentType={it.kind},span={target->GridItemSpan(if(target.kind=="note")1 else maxLineSpan)}){ target ->
+                val todoList=entries.filter{it.kind=="todo"}
+                items(entries,key={it.id},contentType={it.kind},span={target->GridItemSpan(if(target.kind=="note"&&notesLayout=="grid")1 else maxLineSpan)}){ target ->
                 val morph=if(target.kind=="folder")Modifier else sharedScope.noteMorph(target.id,visibility,
                     restingRadius=if(target.kind=="note")PlicoMotion.CardRadius else 16.dp,movingRadius=0.dp)
                 if(target.kind=="todo")TodoStackRow(target,focusTodo==target.id,onFocusHandled,
                     onTitle={onPatch(target,obj("title" to it))},onCheck={onPatch(target,obj("completed" to it))},
                     onNext={if(target.title.isNotBlank()&&!target.archived&&query.isBlank())onNewTodo(target)},
-                    onOpen=onOpen,onPatch=onPatch,onReminder=onReminder,onMove=onMove,onDelete=onDelete,onQuickDelete={onPatch(target,obj("deleted" to true))},modifier=Modifier.animateItem().then(morph))
-                else if(target.kind=="note")NoteCard(target,onOpen={if(target.trashedAt==null)onOpen(target)},modifier=Modifier.animateItem().then(morph),
+                    onOpen=onOpen,onPatch=onPatch,onReminder=onReminder,onMove=onMove,onDelete=onDelete,onQuickDelete={onPatch(target,obj("deleted" to true))},
+                    canReorder=query.isBlank()&&page!="recent"&&todoList.size>1,
+                    onMoveStep={ delta ->
+                        val from=todoList.indexOfFirst{it.id==target.id}
+                        val to=(from+delta).coerceIn(0,todoList.lastIndex)
+                        if(from>=0&&from!=to){
+                            val copy=todoList.toMutableList()
+                            val moved=copy.removeAt(from)
+                            copy.add(to,moved)
+                            onReorderTodos(copy)
+                        }
+                    },
+                    modifier=Modifier.animateItem().then(morph))
+                else if(target.kind=="note")NoteCard(target,compact=notesLayout=="list",onOpen={if(target.trashedAt==null)onOpen(target)},modifier=Modifier.animateItem().then(morph),
                     options={ItemOptions(target,onOpen,onPatch,onReminder,onMove,onDelete)})
                 else Row(Modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(18.dp)).clickable{onFolder(target)}.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
                     PhIcon(R.drawable.ph_folder);Spacer(Modifier.width(12.dp));Text(target.displayTitle,Modifier.weight(1f));PhIcon(R.drawable.ph_caret_right,modifier=Modifier.size(18.dp))
@@ -959,12 +1127,40 @@ private fun PhosphorCheck(checked:Boolean,onChange:(Boolean)->Unit,modifier:Modi
 private fun TodoStackRow(
     item:Item,focus:Boolean,onFocusHandled:()->Unit,onTitle:(String)->Unit,onCheck:(Boolean)->Unit,onNext:()->Unit,
     onOpen:(Item)->Unit,onPatch:(Item,JSONObject)->Unit,onReminder:(Item)->Unit,onMove:(Item)->Unit,onDelete:(Item)->Unit,onQuickDelete:()->Unit,
+    canReorder:Boolean=false,
+    onMoveStep:(Int)->Unit={},
     modifier:Modifier=Modifier,
 ){
     val requester=remember{FocusRequester()}
+    val density=LocalDensity.current
+    val stepPx=with(density){56.dp.toPx()}
+    var dragOffsetY by remember(item.id){mutableStateOf(0f)}
+    val feedback=LocalHapticFeedback.current
     LaunchedEffect(focus){if(focus){requester.requestFocus();onFocusHandled()}}
-    Row(modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(16.dp))
+    Row(modifier.fillMaxWidth().zIndex(if(dragOffsetY!=0f)1f else 0f).graphicsLayer{translationY=dragOffsetY}.plicoCardSurface(PlicoSquircle(16.dp))
         .combinedClickable(onClick={},onLongClick={onReminder(item)}).padding(vertical=4.dp,horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+        if(canReorder){
+            Box(
+                Modifier.size(28.dp,38.dp).pointerInput(item.id){
+                    detectVerticalDragGestures(
+                        onDragStart={ feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                        onDragEnd={
+                            val steps=kotlin.math.round(dragOffsetY/stepPx).toInt()
+                            dragOffsetY=0f
+                            if(steps!=0)onMoveStep(steps)
+                        },
+                        onDragCancel={ dragOffsetY=0f },
+                        onVerticalDrag={ change, dragAmount ->
+                            change.consume()
+                            dragOffsetY+=dragAmount
+                        },
+                    )
+                },
+                contentAlignment=Alignment.Center,
+            ){
+                PhIcon(R.drawable.ph_dots_six_vertical,"Drag to reorder todo",modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=.6f))
+            }
+        }
         PhosphorCheck(item.completed,onCheck)
         BasicTextField(item.title,onTitle,Modifier.weight(1f).focusRequester(requester).padding(vertical=12.dp),singleLine=true,
             textStyle=TextStyle(fontSize=16.sp,color=if(item.completed)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,textDecoration=if(item.completed)TextDecoration.LineThrough else null),
@@ -986,10 +1182,10 @@ internal fun noteExcerpt(body:String):String = body
     .replace(Regex("[*_~`]"),"").trim()
 
 @Composable
-private fun NoteCard(item:Item,onOpen:()->Unit,modifier:Modifier=Modifier,options:@Composable ()->Unit){
+private fun NoteCard(item:Item,onOpen:()->Unit,modifier:Modifier=Modifier,compact:Boolean=false,options:@Composable ()->Unit){
     val interactions=remember{MutableInteractionSource()}
     val shape=PlicoSquircle(PlicoMotion.CardRadius)
-    Column(modifier.fillMaxWidth().height(180.dp).tactilePress(interactions)
+    Column(modifier.fillMaxWidth().then(if(compact)Modifier.heightIn(min=104.dp) else Modifier.height(180.dp)).tactilePress(interactions)
         .plicoCardSurface(shape)
         .clickable(interactions,indication=null,role=Role.Button,onClick=onOpen)
         .padding(start=15.dp,end=10.dp,top=14.dp,bottom=6.dp)){
@@ -997,15 +1193,15 @@ private fun NoteCard(item:Item,onOpen:()->Unit,modifier:Modifier=Modifier,option
             Box(Modifier.size(30.dp).clip(PlicoSquircle(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
                 PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(16.dp))
             }
-            Text(item.displayTitle,Modifier.weight(1f),fontFamily=PlicoDisplayFont,fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(item.displayTitle,Modifier.weight(1f),fontFamily=PlicoDisplayFont,fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=if(compact)1 else 2,overflow=TextOverflow.Ellipsis)
             if(item.favorite)PhIcon(R.drawable.ph_star_fill,"Favourite",modifier=Modifier.size(16.dp),tint=Color(0xFFD99B43))
         }
-        Spacer(Modifier.height(8.dp))
-        NotePreview(item.body,Modifier.weight(1f).clip(RoundedCornerShape(4.dp)))
+        Spacer(Modifier.height(if(compact)4.dp else 8.dp))
+        NotePreview(item.body,if(compact)Modifier.fillMaxWidth() else Modifier.weight(1f).clip(RoundedCornerShape(4.dp)))
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            val metaText=remember(item.updated,item.trashedAt){
+            val metaText=remember(item.created,item.trashedAt){
                 if(item.trashedAt!=null)"${((item.trashedAt!!+15L*86400000-System.currentTimeMillis()+86399999)/86400000).coerceAtLeast(0)} days left"
-                else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.updated))
+                else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created))
             }
             Text(metaText,Modifier.weight(1f),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
             options()
@@ -1136,19 +1332,55 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
                 cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),decorationBox={inner->Box{if(item.title.isBlank())Text(if(item.kind=="todo")"New todo" else "Untitled",fontFamily=PlicoDisplayFont,fontSize=if(landscape)26.sp else 34.sp,color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
         }
         if(item.kind!="folder"){
+            var showCreatedPicker by remember{mutableStateOf(false)}
+            val currentYear=remember{Calendar.getInstance().get(Calendar.YEAR)}
+            val createdDisplay=remember(item.created,currentYear){
+                val cal=Calendar.getInstance().apply{timeInMillis=item.created}
+                if(cal.get(Calendar.YEAR)==currentYear)java.text.SimpleDateFormat("d MMM",java.util.Locale.getDefault()).format(Date(item.created))
+                else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created))
+            }
+            if(showCreatedPicker){
+                val pickerState=rememberDatePickerState(initialSelectedDateMillis=item.created)
+                androidx.compose.material3.DatePickerDialog(
+                    onDismissRequest={showCreatedPicker=false},
+                    shape=PlicoSquircle(24.dp),
+                    colors=DatePickerDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),
+                    confirmButton={
+                        TextButton(onClick={
+                            pickerState.selectedDateMillis?.let{pickedUtc->
+                                val utcCal=Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply{timeInMillis=pickedUtc}
+                                val localCal=Calendar.getInstance().apply{
+                                    timeInMillis=item.created
+                                    set(Calendar.YEAR,utcCal.get(Calendar.YEAR))
+                                    set(Calendar.MONTH,utcCal.get(Calendar.MONTH))
+                                    set(Calendar.DAY_OF_MONTH,utcCal.get(Calendar.DAY_OF_MONTH))
+                                }
+                                if(localCal.timeInMillis>0L)onPatch(obj("createdAt" to localCal.timeInMillis))
+                            }
+                            showCreatedPicker=false
+                        }){Text("Apply")}
+                    },
+                    dismissButton={TextButton(onClick={showCreatedPicker=false}){Text("Cancel")}},
+                ){
+                    DatePicker(
+                        state=pickerState,
+                        colors=DatePickerDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),
+                    )
+                }
+            }
             Row(Modifier.padding(start=24.dp,end=24.dp,top=10.dp,bottom=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Text(
-                    "Created "+DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created)),
-                    style=MaterialTheme.typography.labelSmall,
-                    color=MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier=Modifier.clip(RoundedCornerShape(50)).clickable{
-                        val cal=Calendar.getInstance().apply{timeInMillis=item.created}
-                        DatePickerDialog(context,{_,y,m,d->
-                            cal.set(y,m,d)
-                            onPatch(obj("createdAt" to cal.timeInMillis))
-                        },cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH)).show()
-                    }.padding(horizontal=6.dp,vertical=3.dp),
-                )
+                Row(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha=.85f))
+                        .border(1.dp,MaterialTheme.colorScheme.outline.copy(alpha=.45f),RoundedCornerShape(50))
+                        .clickable{showCreatedPicker=true}
+                        .padding(horizontal=9.dp,vertical=4.dp),
+                    verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(4.dp),
+                ){
+                    PhIcon(R.drawable.ph_clock,modifier=Modifier.size(12.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Created $createdDisplay",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurface)
+                }
                 Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant,RoundedCornerShape(2.dp)))
                 Text("Updated "+DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.updated)),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant,RoundedCornerShape(2.dp)))
@@ -1316,7 +1548,7 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
                     context.contentResolver.openOutputStream(uri)?.use{it.write(bytes)}
                     bundle
                 }
-                backupNotice="Exported ${formatBytes(res.optLong("compressedBytes"))} (${res.optInt("savedPercent")}% smaller). SHA-256 verified, secrets excluded."
+                backupNotice="Exported ${formatBytes(res.optLong("compressedBytes"))} (${res.optInt("savedPercent")}% smaller). Secrets excluded."
             }catch(e:Exception){onError(e)}finally{backupBusy=false}
         }
     }
@@ -1435,7 +1667,7 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
                     Button(enabled=key.isNotBlank(),onClick={onGemini(key.trim(),model);key=""},shape=RoundedCornerShape(50)){Text("Save key")}
                 }
             }
-            SettingsSection(R.drawable.ph_shield_check,MaterialTheme.colorScheme.onSecondaryContainer,MaterialTheme.colorScheme.secondaryContainer,"Backup & storage","Gzip-compressed, SHA-256 verified. API keys and tokens are never included."){
+            SettingsSection(R.drawable.ph_shield_check,MaterialTheme.colorScheme.onSecondaryContainer,MaterialTheme.colorScheme.secondaryContainer,"Backup & storage","Compressed local backups. API keys and tokens are excluded."){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     FilledTonalButton(enabled=!backupBusy,onClick={exportBackup.launch("plico-backup-${java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US).format(Date())}.plico.gz")},shape=RoundedCornerShape(50),modifier=Modifier.weight(1f)){
                         PhIcon(R.drawable.ph_download_simple,modifier=Modifier.size(16.dp));Spacer(Modifier.width(6.dp));Text("Export")

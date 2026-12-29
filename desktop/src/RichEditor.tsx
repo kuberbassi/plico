@@ -1,10 +1,9 @@
 import {createPortal} from "react-dom";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {Editor, EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps} from "@tiptap/react";
-import Highlight from "@tiptap/extension-highlight";
 import {Callout,calloutKinds} from "./Callout";
 import {Embed, type LinkPreviewData} from "./Embed";
-import {TextColor, HIGHLIGHT_SWATCHES, TEXT_SWATCHES} from "./colorMarks";
+import {PlicoHighlight, TextColor, HIGHLIGHT_SWATCHES, TEXT_SWATCHES} from "./colorMarks";
 import {buildTableJSON, moveTableCol, moveTableRow, parseTsvTable} from "./tableUtils";
 import {ContextMenu, pasteFromClipboard, type ContextAction} from "./ContextMenu";
 import {LiveMarkdown, normalizeIncomingMarkdown, shouldPreferMarkdownPaste} from "./liveMarkdown";
@@ -36,7 +35,15 @@ export type EditorServices = {
   report: (error: unknown) => void;
 };
 
-export type EditorAction = "blocks" | "heading" | "bold" | "italic" | "strike" | "code" | "quote" | "bullet" | "task" | "undo" | "redo" | "attachment" | "table-row" | "table-column" | "table-row-before" | "table-column-before" | "table-delete-row" | "table-delete-column" | "table-delete";
+export type EditorAction =
+  | "blocks" | "heading" | "bold" | "italic" | "strike" | "code" | "quote" | "bullet" | "task"
+  | "link" | "callout" | "embed" | "undo" | "redo" | "attachment"
+  | "block-move-up" | "block-move-down" | "block-duplicate"
+  | "highlight-yellow" | "highlight-blue" | "highlight-green" | "highlight-rose" | "highlight-violet" | "highlight-clear"
+  | "text-default" | "text-blue" | "text-green" | "text-amber" | "text-rose" | "text-violet"
+  | "table-row" | "table-column" | "table-row-before" | "table-column-before"
+  | "table-header" | "table-move-row-up" | "table-move-row-down" | "table-move-col-left" | "table-move-col-right"
+  | "table-delete-row" | "table-delete-column" | "table-delete";
 export type ActiveMarks = { bold?: boolean; italic?: boolean; strike?: boolean; code?: boolean; heading?: boolean; bullet?: boolean; task?: boolean; quote?: boolean };
 export type RichEditorApi = {
   insertAttachment: (name: string, mime: string, label: string) => void;
@@ -112,22 +119,37 @@ function AttachmentImage({node, extension, selected}: NodeViewProps) {
   </NodeViewWrapper>;
 }
 
-function positionAt(editor: Editor, pos: number, above = false): Position {
+function getHeaderBottom(): number {
+  const topbar = document.querySelector(".topbar");
+  if (!topbar) return 8;
+  const bottom = topbar.getBoundingClientRect().bottom;
+  return bottom > 0 ? bottom + 6 : 8;
+}
+
+function positionAt(editor: Editor, pos: number, above = false, estimatedWidth = 310, estimatedHeight = 44): Position {
   const box = editor.view.coordsAtPos(pos);
-  const width = Math.min(310,window.innerWidth-24);
-  const bottomInset = document.documentElement.classList.contains("native-toolbar") ? 60 : 8;
-  const availableHeight = Math.max(120, window.innerHeight - bottomInset - 12);
+  const width = Math.min(estimatedWidth, window.innerWidth - 24);
+  const topInset = getHeaderBottom();
+  const bottomInset = document.documentElement.classList.contains("native-toolbar") ? 68 : 10;
+  const availableHeight = Math.max(120, window.innerHeight - bottomInset - topInset - 4);
   const maxMenuHeight = Math.min(280, availableHeight);
   const spaceBelow = window.innerHeight - bottomInset - box.bottom;
-  const preferAbove = above || (spaceBelow < 160 && box.top > 110);
-  const top = above
-    ? Math.max(8, box.top - 46)
-    : preferAbove
-      ? Math.max(8, box.top - Math.min(maxMenuHeight, box.top - 10))
-      : Math.max(8, Math.min(box.bottom + 8, window.innerHeight - bottomInset - maxMenuHeight));
+  const spaceAbove = box.top - topInset;
+  let top: number;
+  if (above) {
+    // Prefer above selection/link, flip below if too close to the topbar.
+    top = spaceAbove >= estimatedHeight + 8
+      ? box.top - estimatedHeight - 8
+      : Math.min(box.bottom + 8, window.innerHeight - bottomInset - estimatedHeight);
+  } else {
+    const preferAbove = spaceBelow < 160 && spaceAbove > 110;
+    top = preferAbove
+      ? Math.max(topInset, box.top - Math.min(maxMenuHeight, Math.max(0, spaceAbove - 4)))
+      : Math.max(topInset, Math.min(box.bottom + 8, window.innerHeight - bottomInset - maxMenuHeight));
+  }
   return {
-    left: Math.min(Math.max(12,box.left),window.innerWidth-width-12),
-    top,
+    left: Math.min(Math.max(12, box.left), window.innerWidth - width - 12),
+    top: Math.max(topInset, Math.min(top, window.innerHeight - bottomInset - estimatedHeight)),
   };
 }
 
@@ -211,12 +233,16 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     const cell=element?.closest("td,th");
     const table=element?.closest("table");
     if(!table){setTableTools(null);return;}
+    const topInset=getHeaderBottom();
     const anchor=(cell??table).getBoundingClientRect();
-    if(anchor.bottom<0||anchor.top>window.innerHeight){setTableTools(null);return;}
-    const barWidth=256;
+    if(anchor.bottom<topInset||anchor.top>window.innerHeight){setTableTools(null);return;}
+    const barWidth=Math.min(272,window.innerWidth-24);
+    const barHeight=40;
+    const preferTop=anchor.top-barHeight-6;
+    const top=preferTop>=topInset?preferTop:Math.min(table.getBoundingClientRect().bottom+8,window.innerHeight-barHeight-10);
     const next={
-      left:Math.max(10,Math.min(anchor.left,window.innerWidth-barWidth-12)),
-      top:Math.max(8,Math.min(anchor.top-40,window.innerHeight-48)),
+      left:Math.max(12,Math.min(anchor.left,window.innerWidth-barWidth-12)),
+      top:Math.max(topInset,top),
     };
     setTableTools(previous=>previous?.left===next.left&&previous.top===next.top?previous:next);
   };
@@ -240,6 +266,16 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     }
     refreshTable(editor);
     const {selection:current, doc} = editor.state;
+    // On Android (native-toolbar), keep the compact drag handle anchored to the active block/taskItem inside the left margin.
+    if (document.documentElement.classList.contains("native-toolbar") && editor.isFocused) {
+      const domNode = editor.view.domAtPos(current.from).node;
+      const el = domNode instanceof HTMLElement ? domNode : domNode.parentElement;
+      const blk = el ? blockAt(el, editor) : null;
+      if (blk) {
+        const rect = blk.element.getBoundingClientRect();
+        setGutter(prev => prev?.from === blk.from && prev.top === rect.top && prev.left === rect.left ? prev : { from: blk.from, top: rect.top, left: rect.left, dom: blk.element, isTask: blk.isTask });
+      }
+    }
     const hasSelection = !current.empty && editor.isFocused;
     if (hasSelection !== lastHasSelection.current) {
       lastHasSelection.current = hasSelection;
@@ -251,11 +287,12 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       // On Android, the native pill bar handles formatting without colliding with Android's Copy/Paste menu.
       if (nativeToolbar || !editor.isFocused || editor.isActive("codeBlock")) {
         setSelection(null);
+        setColorMenu(null);
       } else {
         if (bubbleTimer.current !== null) window.clearTimeout(bubbleTimer.current);
         bubbleTimer.current = window.setTimeout(() => {
           if (!editor.isDestroyed && !editor.state.selection.empty && editor.isFocused) {
-            setSelection({...positionAt(editor,editor.state.selection.from,true),from:editor.state.selection.from,to:editor.state.selection.to});
+            setSelection({...positionAt(editor,editor.state.selection.from,true,292,42),from:editor.state.selection.from,to:editor.state.selection.to});
           }
         }, 45);
       }
@@ -266,6 +303,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       bubbleTimer.current = null;
     }
     setSelection(null);
+    setColorMenu(null);
     if (!editor.isFocused || editor.isActive("codeBlock")) { hideSlash(); return; }
     const $from = current.$from;
     const preceding = $from.parent.textBetween(0,$from.parentOffset,"\n","\ufffc");
@@ -277,6 +315,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     const next={...positionAt(editor,current.from),range,query:match[1]};
     if(doc.resolve(from).parent!==$from.parent)return;
     if(slashRef.current?.query!==next.query){indexRef.current=0;setActiveIndex(0);}
+    setLink(null);
+    setColorMenu(null);
     slashRef.current=next;setSlash(next);
   };
 
@@ -355,6 +395,52 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       case "quote": chain().toggleBlockquote().run(); break;
       case "bullet": chain().toggleBulletList().run(); break;
       case "task": chain().toggleTaskList().run(); break;
+      case "link": {
+        const range={from:editor.state.selection.from,to:editor.state.selection.to};
+        setLinkCopied(false);
+        setLink({value:String(editor.getAttributes("link").href??""),label:editor.state.doc.textBetween(range.from,range.to),range,position:positionAt(editor,range.from,true),mode:"edit"});
+        return;
+      }
+      case "callout": chain().wrapIn("callout").run(); break;
+      case "embed": chain().insertContent({type:"embed",attrs:{url:""}}).run(); break;
+      case "block-move-up":
+      case "block-move-down": {
+        const $from=editor.state.selection.$from;
+        if($from.depth<1)break;
+        const idx=$from.index(0);
+        const dir=action==="block-move-up"?-1:1;
+        const doc=editor.state.doc;
+        const other=doc.maybeChild(idx+dir);
+        if(!other)break;
+        const from=$from.before(1);
+        const node=doc.child(idx);
+        const tr=editor.state.tr.delete(from,from+node.nodeSize);
+        const target=dir<0?from-other.nodeSize:from+other.nodeSize;
+        tr.insert(Math.max(0,Math.min(target,tr.doc.content.size)),node);
+        editor.view.dispatch(tr);
+        break;
+      }
+      case "block-duplicate": {
+        const $from=editor.state.selection.$from;
+        if($from.depth>=1){
+          const from=$from.before(1);
+          const node=$from.node(1);
+          chain().insertContentAt(from+node.nodeSize,node.toJSON()).run();
+        }
+        break;
+      }
+      case "highlight-yellow": chain().toggleHighlight({color:"#f1d98b"}).run(); break;
+      case "highlight-blue": chain().toggleHighlight({color:"#b9d4ff"}).run(); break;
+      case "highlight-green": chain().toggleHighlight({color:"#b7ebd4"}).run(); break;
+      case "highlight-rose": chain().toggleHighlight({color:"#f8c6cf"}).run(); break;
+      case "highlight-violet": chain().toggleHighlight({color:"#d7c4f7"}).run(); break;
+      case "highlight-clear": chain().unsetHighlight().run(); break;
+      case "text-default": chain().unsetTextColor().run(); break;
+      case "text-blue": chain().setTextColor("blue").run(); break;
+      case "text-green": chain().setTextColor("green").run(); break;
+      case "text-amber": chain().setTextColor("amber").run(); break;
+      case "text-rose": chain().setTextColor("rose").run(); break;
+      case "text-violet": chain().setTextColor("violet").run(); break;
       case "undo": chain().undo().run(); break;
       case "redo": chain().redo().run(); break;
       case "attachment": if(latest.current.services.requestFile)latest.current.services.requestFile();else fileInput.current?.click(); break;
@@ -362,6 +448,11 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       case "table-column": chain().addColumnAfter().run(); break;
       case "table-row-before": chain().addRowBefore().run(); break;
       case "table-column-before": chain().addColumnBefore().run(); break;
+      case "table-header": chain().toggleHeaderRow().run(); break;
+      case "table-move-row-up": moveTableRow(editor,-1); break;
+      case "table-move-row-down": moveTableRow(editor,1); break;
+      case "table-move-col-left": moveTableCol(editor,-1); break;
+      case "table-move-col-right": moveTableCol(editor,1); break;
       case "table-delete-row": chain().deleteRow().run(); break;
       case "table-delete-column": chain().deleteColumn().run(); break;
       case "table-delete": chain().deleteTable().run(); break;
@@ -375,7 +466,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       StarterKit.configure({link:false}),
       SmartLink,
       Markdown.configure({markedOptions:{gfm:true}}),
-      TaskList, TaskItem.configure({nested:true}), Callout, Highlight.configure({multicolor:true}), TextColor,
+      TaskList, TaskItem.configure({nested:true}), Callout, PlicoHighlight.configure({multicolor:true}), TextColor,
       Embed.configure({
         openLink:(href,label)=>latest.current.services.openLink(href,label),
         fetchPreview:url=>latest.current.services.fetchPreview?latest.current.services.fetchPreview(url):Promise.reject(new Error("offline")),
@@ -398,7 +489,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       attributes:{class:"document-content","aria-label":"Note content","data-testid":"rich-editor",spellcheck:"true"},
       transformPastedHTML:html=>DOMPurify.sanitize(html,{
         ADD_TAGS:["details","summary","aside"],
-        ADD_ATTR:["data-type","data-checked","data-open","data-language","data-kind","data-link-site","data-text-color","data-color","data-url","data-title","data-description","data-image","data-site","title"],
+        ADD_ATTR:["data-type","data-checked","data-open","data-language","data-kind","data-link-site","data-text-color","data-color","data-hl","data-url","data-title","data-description","data-image","data-site","title"],
         ALLOWED_URI_REGEXP:/^(?:(?:https?|mailto|attachment):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
       }),
       handlePaste:(_view,event)=>{
@@ -454,7 +545,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
           const {from,to}=current.state.selection;
           setLinkCopied(false);
           setSelection(null);
-          setLink({value:href,label:current.state.doc.textBetween(from,to),range:{from,to},position:positionAt(current,from),mode:"view"});
+          setColorMenu(null);
+          setLink({value:href,label:current.state.doc.textBetween(from,to),range:{from,to},position:positionAt(current,from,true,340,56),mode:"view"});
           return true;
         }
         return false;
@@ -626,7 +718,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       );
       actions.push({label:"Delete block",icon:Trash,danger:true,divider:true,run:()=>{editor.commands.deleteRange({from,to:from+node.nodeSize});refocus();}});
     }
-    setSelection(null);hideSlash();setContext({x,y,actions});
+    setSelection(null);setColorMenu(null);setLink(null);hideSlash();setContext({x,y,actions});
   };
   const addBlock=()=>{if(editor)addBlockTo(editor);};
   const beginLink=()=>{
@@ -635,8 +727,9 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     const existingHref=String(editor.getAttributes("link").href??"");
     const existingLabel=editor.state.doc.textBetween(range.from,range.to);
     setLinkCopied(false);
-    setLink({value:existingHref,label:existingLabel,range,position:positionAt(editor,range.from,true),mode:"edit"});
     setSelection(null);
+    setColorMenu(null);
+    setLink({value:existingHref,label:existingLabel,range,position:positionAt(editor,range.from,true,300,118),mode:"edit"});
   };
   const saveLink=()=>{
     if(!editor||!link)return;
@@ -774,8 +867,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left,dom:block.element,isTask:block.isTask});}
     }} onMouseLeave={()=>{scheduleGutterHide();}}>
     {dropLine&&createPortal(<div className="block-drop-line" style={{top:dropLine.top,left:dropLine.left,width:dropLine.width}}/>,document.body)}
-    {editor&&gutter&&gutter.left>=56&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-60}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
-      <button title="Insert block below" aria-label="Insert block below" onMouseDown={e=>e.preventDefault()} onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
+    {editor&&gutter&&!slash&&!context&&gutter.top>=getHeaderBottom()-4&&gutter.top<=window.innerHeight-28&&(gutter.left>=56||document.documentElement.classList.contains("native-toolbar"))&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:document.documentElement.classList.contains("native-toolbar")?3:(gutter.left-60)}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
+      <button className="gutter-add-btn" title="Insert block below" aria-label="Insert block below" onMouseDown={e=>e.preventDefault()} onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
       <button
         type="button"
         className="gutter-drag-handle"
@@ -784,7 +877,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         onPointerDown={startHandleDrag}
       ><DotsSixVertical size={19}/></button>
     </div>,document.body)}
-    {editor&&tableTools&&!slash&&!context&&createPortal(<div className="table-tools" role="toolbar" aria-label="Table tools" style={{left:tableTools.left,top:tableTools.top}} onMouseDown={event=>event.preventDefault()}>
+    {editor&&tableTools&&!selection&&!link&&!slash&&!context&&createPortal(<div className="table-tools" role="toolbar" aria-label="Table tools" style={{left:tableTools.left,top:tableTools.top}} onMouseDown={event=>event.preventDefault()}>
       <button title="Insert row above current row" onClick={()=>performAction(editor,"table-row-before")}><Rows size={15}/><span>↑</span></button>
       <button title="Insert row below current row" onClick={()=>performAction(editor,"table-row")}><Rows size={15}/><span>↓</span></button>
       <button title="Insert column left of current column" onClick={()=>performAction(editor,"table-column-before")}><Columns size={15}/><span>←</span></button>
@@ -809,7 +902,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     <EditorContent editor={editor}/>
     <button className="add-block" onClick={addBlock}><Plus size={17}/> Add block</button>
     <input type="file" hidden multiple ref={fileInput} onChange={event=>{void insertFiles(Array.from(event.target.files??[]));event.target.value="";}}/>
-    {editor&&slash&&<div className="command-menu" ref={menuRef} role="listbox" aria-label="Insert a block" style={{left:slash.left,top:slash.top}} onMouseDown={event=>event.preventDefault()}>
+    {editor&&slash&&!context&&createPortal(<div className="command-menu" ref={menuRef} role="listbox" aria-label="Insert a block" style={{left:slash.left,top:slash.top}} onMouseDown={event=>event.preventDefault()}>
       <div className="command-heading">Insert a block</div>
       {findCommands(slash.query).map((command,index)=><button key={command.label} role="option" aria-selected={index===activeIndex} className={index===activeIndex?"command-active":""} onMouseEnter={()=>{indexRef.current=index;setActiveIndex(index);}} onClick={()=>execute(editor,command)}>
         <span className="command-icon"><command.icon size={22} weight="regular"/></span>
@@ -817,8 +910,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       </button>)}
       {!findCommands(slash.query).length&&<p className="command-empty">No matching blocks</p>}
       <footer><kbd>↑</kbd><kbd>↓</kbd> Navigate <kbd>Enter</kbd> Insert</footer>
-    </div>}
-    {editor&&selection&&!link&&<div role="toolbar" aria-label="Text formatting" className="format-bubble" style={{left:selection.left,top:selection.top}} onMouseDown={e=>e.preventDefault()}>
+    </div>,document.body)}
+    {editor&&selection&&!link&&!slash&&!context&&createPortal(<div role="toolbar" aria-label="Text formatting" className="format-bubble" style={{left:selection.left,top:selection.top}} onMouseDown={e=>e.preventDefault()}>
       {[
         {label:"Bold",icon:TextB,active:editor.isActive("bold"),run:()=>editor.chain().focus().toggleBold().run()},
         {label:"Italic",icon:TextItalic,active:editor.isActive("italic"),run:()=>editor.chain().focus().toggleItalic().run()},
@@ -829,7 +922,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         {label:"Inline code",icon:Code,active:editor.isActive("code"),run:()=>editor.chain().focus().toggleCode().run()},
         {label:"Link",icon:LinkSimple,active:editor.isActive("link"),run:beginLink},
       ].map(mark=><button key={mark.label} title={mark.label} aria-label={mark.label} aria-pressed={mark.active} className={mark.active?"mark-active":""} onClick={mark.run}><mark.icon size={19}/></button>)}
-      {colorMenu&&<div className="color-popover" role="menu" aria-label={colorMenu==="highlight"?"Highlight color":"Text color"}>
+      {colorMenu&&<div className={`color-popover${selection.top>window.innerHeight-110?" above":""}`} role="menu" aria-label={colorMenu==="highlight"?"Highlight color":"Text color"}>
         {(colorMenu==="highlight"?HIGHLIGHT_SWATCHES:TEXT_SWATCHES).map(sw=><button
           key={sw.id}
           type="button"
@@ -849,8 +942,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
           }}
         >{sw.id==="none"||sw.id==="default"?"×":colorMenu==="text"?"A":""}</button>)}
       </div>}
-    </div>}
-    {editor&&link&&link.mode==="view"&&<div className="link-popover" role="dialog" aria-label="Link actions" style={{left:link.position.left,top:link.position.top}} onMouseDown={e=>e.stopPropagation()}>
+    </div>,document.body)}
+    {editor&&link&&link.mode==="view"&&!slash&&!context&&createPortal(<div className="link-popover" role="dialog" aria-label="Link actions" style={{left:link.position.left,top:link.position.top}} onMouseDown={e=>e.stopPropagation()}>
       <button type="button" className="link-popover-main" title={link.value} onClick={()=>{void latest.current.services.openLink(link.value,link.label);setLink(null);}}>
         <span className="link-popover-site" data-link-site={detectLinkSite(link.value)}/>
         <span className="link-popover-meta">
@@ -884,8 +977,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
           <X size={15}/>
         </button>
       </div>
-    </div>}
-    {editor&&link&&link.mode==="edit"&&<form className="link-form" style={{left:link.position.left,top:link.position.top}} onSubmit={event=>{event.preventDefault();saveLink();}}>
+    </div>,document.body)}
+    {editor&&link&&link.mode==="edit"&&!slash&&!context&&createPortal(<form className="link-form" style={{left:link.position.left,top:link.position.top}} onSubmit={event=>{event.preventDefault();saveLink();}}>
       <div className="link-form-fields">
         <input autoFocus aria-label="Link address" placeholder="https://" value={link.value} onChange={event=>setLink({...link,value:event.target.value})}/>
         <input aria-label="Display text" placeholder="Display text (optional)" value={link.label} onChange={event=>setLink({...link,label:event.target.value})}/>
@@ -895,6 +988,6 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         {link.value&&<button type="button" title="Remove link" aria-label="Remove link" onClick={unlinkActive}><LinkBreak size={16}/></button>}
         <button type="button" aria-label="Close" onClick={()=>setLink(null)}><X size={16}/></button>
       </div>
-    </form>}
+    </form>,document.body)}
   </div>;
 }

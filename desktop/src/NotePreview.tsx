@@ -1,8 +1,16 @@
 import {memo,type ReactNode} from "react";
 import {CheckSquare,Square,Quotes} from "@phosphor-icons/react";
-import {prettyLinkLabel} from "./smartLinks";
+import {detectLinkSite,prettyLinkLabel,type LinkSite} from "./smartLinks";
 
-type Line={kind:"heading"|"task"|"bullet"|"quote"|"code"|"text";text:string;checked?:boolean};
+type Line={kind:"heading"|"task"|"bullet"|"quote"|"code"|"embed"|"text";text:string;checked?:boolean;site?:LinkSite};
+
+function firstLinkSite(text:string):LinkSite|undefined {
+  const mdLink=/\[[^\]]+\]\(((?:https?:\/\/|attachment:)[^)]+)\)/.exec(text);
+  if(mdLink)return detectLinkSite(mdLink[1]);
+  const bareUrl=/https?:\/\/[^\s)]+/.exec(text);
+  if(bareUrl)return detectLinkSite(bareUrl[0]);
+  return undefined;
+}
 
 function previewLines(markdown:string):Line[] {
   const lines:Line[]=[];
@@ -13,8 +21,9 @@ function previewLines(markdown:string):Line[] {
     if(embedMatch){
       const titleMatch=/\btitle="([^"]+)"/.exec(embedMatch[1]);
       const urlMatch=/\burl="([^"]+)"/.exec(embedMatch[1]);
-      const label=titleMatch?.[1]||(urlMatch?.[1]?prettyLinkLabel(urlMatch[1]):"Embedded link");
-      lines.push({kind:"text",text:label});
+      const url=urlMatch?.[1]||"";
+      const label=titleMatch?.[1]||(url?prettyLinkLabel(url):"Embedded link");
+      lines.push({kind:"embed",text:label,site:url?detectLinkSite(url):"web"});
       if(lines.length>=4)break;
       continue;
     }
@@ -26,11 +35,14 @@ function previewLines(markdown:string):Line[] {
     const bullet=/^(?:[-*+]|\d+[.)])\s+(.+)$/.exec(line);
     const quote=/^>\s?(.*)$/.exec(line);
     if(fenced)lines.push({kind:"code",text:line});
-    else if(task)lines.push({kind:"task",text:task[2],checked:task[1].toLowerCase()==="x"});
-    else if(heading)lines.push({kind:"heading",text:heading[1]});
-    else if(bullet)lines.push({kind:"bullet",text:bullet[1]});
-    else if(quote)lines.push({kind:"quote",text:quote[1]});
-    else lines.push({kind:"text",text:line.replace(/^\||\|$/g,"").replace(/\s*\|\s*/g,"  \u00b7  ")});
+    else if(task)lines.push({kind:"task",text:task[2],checked:task[1].toLowerCase()==="x",site:firstLinkSite(task[2])});
+    else if(heading)lines.push({kind:"heading",text:heading[1],site:firstLinkSite(heading[1])});
+    else if(bullet)lines.push({kind:"bullet",text:bullet[1],site:firstLinkSite(bullet[1])});
+    else if(quote)lines.push({kind:"quote",text:quote[1],site:firstLinkSite(quote[1])});
+    else {
+      const cleaned=line.replace(/^\||\|$/g,"").replace(/\s*\|\s*/g,"  \u00b7  ");
+      lines.push({kind:"text",text:cleaned,site:firstLinkSite(cleaned)});
+    }
     if(lines.length>=4)break;
   }
   return lines;
@@ -39,6 +51,7 @@ function previewLines(markdown:string):Line[] {
 function cleanPreviewText(raw:string):string {
   return raw
     .replace(/&amp;/g,"&")
+    .replace(/<\/?(?:span|mark|aside|div|u|sub|sup)\b[^>]*>/gi,"")
     .replace(/\\([_*\[\]()~`#+\-])/g,"$1")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g,(_,label)=>label||"Image")
     .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
@@ -64,8 +77,9 @@ export const NotePreview=memo(function NotePreview({body}:{body:string}){
   return <span className="note-preview">
     {lines.map((line,index)=><span key={index} className={`preview-line preview-${line.kind} ${line.checked?"preview-done":""}`}>
       {line.kind==="task"&&(line.checked?<CheckSquare size={14}/>:<Square size={14}/>)}
-      {line.kind==="bullet"&&<span className="preview-bullet-dot"/>}
-      {line.kind==="quote"&&<Quotes size={13}/>}
+      {line.kind==="bullet"&&!line.site&&<span className="preview-bullet-dot"/>}
+      {line.kind==="quote"&&!line.site&&<Quotes size={13}/>}
+      {line.site&&<span className="link-popover-site preview-site-icon" data-link-site={line.site} aria-hidden="true"/>}
       <span>{inline(line.text)}</span>
     </span>)}
   </span>;

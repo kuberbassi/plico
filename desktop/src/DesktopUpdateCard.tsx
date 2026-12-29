@@ -56,7 +56,7 @@ export function DesktopUpdateCard() {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [message, setMessage] = useState(
-    "Checks GitHub Releases automatically on launch and every 6 hours.",
+    "Checks for updates automatically.",
   );
   const [isError, setIsError] = useState(false);
   const inFlightRef = useRef(false);
@@ -80,7 +80,7 @@ export function DesktopUpdateCard() {
     if (manual) lastManualRef.current = now;
     setChecking(true);
     setIsError(false);
-    if (manual) setMessage("Checking GitHub Releases...");
+    if (manual) setMessage("Checking for updates...");
     try {
       const result = await invoke<UpdateInfo>("check_for_update");
       setInfo(result);
@@ -120,7 +120,7 @@ export function DesktopUpdateCard() {
     inFlightRef.current = true;
     setInstalling(true);
     setIsError(false);
-    setMessage("Downloading & verifying update...");
+    setMessage("Downloading update...");
     try {
       await invoke("download_and_install_update", { info });
       setMessage("Launching installer...");
@@ -149,7 +149,7 @@ export function DesktopUpdateCard() {
         <div>
           <h3>Updates</h3>
           <p>
-            Version v{version} &bull; Ed25519 + SHA-256 verified
+            Version v{version}
           </p>
         </div>
       </div>
@@ -183,7 +183,7 @@ export function DesktopUpdateCard() {
           >
             {installing
               ? progress?.stage === "verifying"
-                ? "Verifying..."
+                ? "Finishing..."
                 : `${progress?.percent ?? 0}%`
               : `Install v${info.latestVersion}`}
           </button>

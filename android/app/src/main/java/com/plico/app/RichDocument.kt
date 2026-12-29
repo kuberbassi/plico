@@ -24,6 +24,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -145,7 +147,7 @@ internal object WarmEditorPool {
             settings.setSupportMultipleWindows(false)
             webViewClient = EditorClient(app)
             addJavascriptInterface(br, "PlicoNative")
-            setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFFFFFFF.toInt())
+            setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFF5F7FC.toInt())
             loadUrl(EDITOR_URL)
         }
         webView = web
@@ -172,7 +174,7 @@ internal object WarmEditorPool {
         val br = ensureBridge(context)
         br.callbacks = callbacks
         (web.parent as? android.view.ViewGroup)?.removeView(web)
-        web.setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFFFFFFF.toInt())
+        web.setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFF5F7FC.toInt())
         ctrl.view = web
         if (preloadedDocId == docId && ctrl.desired == markdown && ctrl.dark == isDark) {
             ctrl.active = true
@@ -422,7 +424,7 @@ fun RichDocument(
             ctrl.docId = docId
             if (ctrl.dark != dark) {
                 ctrl.dark = dark
-                web.setBackgroundColor(if (dark) 0xFF18181B.toInt() else 0xFFFFFFFF.toInt())
+                web.setBackgroundColor(if (dark) 0xFF18181B.toInt() else 0xFFF5F7FC.toInt())
             }
             ctrl.sync()
         },
@@ -442,51 +444,138 @@ fun RichDocument(
             enter=fadeIn()+slideInVertically(animationSpec=spring(dampingRatio=.82f,stiffness=Spring.StiffnessMediumLow)){it/2},
             exit=fadeOut()+slideOutVertically(animationSpec=spring(dampingRatio=.9f,stiffness=Spring.StiffnessMediumLow)){it/2},
         ) {
-            Row(
-                Modifier.floatingSurface(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal=6.dp,vertical=2.dp),
-                verticalAlignment=Alignment.CenterVertically,
-                horizontalArrangement=Arrangement.spacedBy(2.dp),
+            var colorTray by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(showToolbar, tableActive) {
+                if (!showToolbar || tableActive) colorTray = null
+            }
+            androidx.compose.foundation.layout.Column(
+                horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.spacedBy(6.dp),
             ) {
-                val actions = if(tableActive)listOf(
-                    Triple("table-row",R.drawable.ph_rows,"Add row below"),
-                    Triple("table-column",R.drawable.ph_columns,"Add column right"),
-                    Triple("table-row-before",R.drawable.ph_rows,"Insert row above"),
-                    Triple("table-column-before",R.drawable.ph_columns,"Insert column left"),
-                    Triple("table-delete-row",R.drawable.ph_minus,"Delete row"),
-                    Triple("table-delete-column",R.drawable.ph_trash,"Delete column"),
-                    Triple("undo",R.drawable.ph_arrow_counter_clockwise,"Undo"),
-                )else listOf(
-                    Triple("blocks",R.drawable.ph_plus,"Insert block"),
-                    Triple("heading",R.drawable.ph_text_h,"Heading"),
-                    Triple("bold",R.drawable.ph_text_b,"Bold"),
-                    Triple("italic",R.drawable.ph_text_italic,"Italic"),
-                    Triple("strike",R.drawable.ph_text_strikethrough,"Strikethrough"),
-                    Triple("bullet",R.drawable.ph_list_bullets,"Bulleted list"),
-                    Triple("task",R.drawable.ph_list_checks,"Checklist"),
-                    Triple("quote",R.drawable.ph_quotes,"Quote"),
-                    Triple("code",R.drawable.ph_code,"Inline code"),
-                    Triple("attachment",R.drawable.ph_paperclip,"Attach file"),
-                    Triple("undo",R.drawable.ph_arrow_counter_clockwise,"Undo"),
-                    Triple("redo",R.drawable.ph_arrow_clockwise,"Redo"),
-                )
-                actions.forEach { (action,icon,label) ->
-                    val isActive = action in activeMarks
-                    if(tableActive&&(action=="table-row"||action=="table-column")){
-                        MotionAction(onClick={controller?.command(action)},modifier=Modifier.height(36.dp),primary=false){
-                            PhIcon(icon,label,modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer)
-                            Spacer(Modifier.size(4.dp))
-                            Text(if(action=="table-row")"+ Row" else "+ Column",color=MaterialTheme.colorScheme.onSurface,style=MaterialTheme.typography.labelMedium)
-                        }
-                    }else MotionIconButton(
-                        onClick={controller?.command(action)},
-                        modifier=Modifier.size(38.dp).background(
-                            if(isActive)MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
-                            androidx.compose.foundation.shape.RoundedCornerShape(50),
-                        ),
+                AnimatedVisibility(visible=colorTray!=null && !tableActive) {
+                    Row(
+                        Modifier.floatingSurface(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal=8.dp,vertical=5.dp),
+                        verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(8.dp),
                     ) {
-                        PhIcon(icon,label,modifier=Modifier.size(19.dp),tint=if(isActive)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                        val swatches = if(colorTray=="highlight") {
+                            if(dark) listOf(
+                                Triple("highlight-clear",androidx.compose.ui.graphics.Color.Transparent,"Clear"),
+                                Triple("highlight-yellow",androidx.compose.ui.graphics.Color(0xFF7D692B),"Yellow"),
+                                Triple("highlight-blue",androidx.compose.ui.graphics.Color(0xFF2D4F87),"Blue"),
+                                Triple("highlight-green",androidx.compose.ui.graphics.Color(0xFF245C48),"Green"),
+                                Triple("highlight-rose",androidx.compose.ui.graphics.Color(0xFF753445),"Rose"),
+                                Triple("highlight-violet",androidx.compose.ui.graphics.Color(0xFF51387D),"Violet"),
+                            ) else listOf(
+                                Triple("highlight-clear",androidx.compose.ui.graphics.Color.Transparent,"Clear"),
+                                Triple("highlight-yellow",androidx.compose.ui.graphics.Color(0xFFF1D98B),"Yellow"),
+                                Triple("highlight-blue",androidx.compose.ui.graphics.Color(0xFFB9D4FF),"Blue"),
+                                Triple("highlight-green",androidx.compose.ui.graphics.Color(0xFFB7EBD4),"Green"),
+                                Triple("highlight-rose",androidx.compose.ui.graphics.Color(0xFFF8C6CF),"Rose"),
+                                Triple("highlight-violet",androidx.compose.ui.graphics.Color(0xFFD7C4F7),"Violet"),
+                            )
+                        } else listOf(
+                            Triple("text-default",androidx.compose.ui.graphics.Color.Transparent,"Default"),
+                            Triple("text-blue",androidx.compose.ui.graphics.Color(if(dark)0xFF7BB0FF else 0xFF3B82F6),"Blue"),
+                            Triple("text-green",androidx.compose.ui.graphics.Color(if(dark)0xFF5EE6B3 else 0xFF10B981),"Green"),
+                            Triple("text-amber",androidx.compose.ui.graphics.Color(if(dark)0xFFF6B74B else 0xFFD97706),"Amber"),
+                            Triple("text-rose",androidx.compose.ui.graphics.Color(if(dark)0xFFFF8EA0 else 0xFFE11D48),"Rose"),
+                            Triple("text-violet",androidx.compose.ui.graphics.Color(if(dark)0xFFBFA6FF else 0xFF7C3AED),"Violet"),
+                        )
+                        swatches.forEach { (action, color, label) ->
+                            Box(
+                                Modifier.size(28.dp)
+                                    .background(if(color==androidx.compose.ui.graphics.Color.Transparent)MaterialTheme.colorScheme.surfaceContainerLow else color, androidx.compose.foundation.shape.CircleShape)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), androidx.compose.foundation.shape.CircleShape)
+                                    .clickable { controller?.command(action); colorTray = null },
+                                contentAlignment=Alignment.Center,
+                            ) {
+                                if(color==androidx.compose.ui.graphics.Color.Transparent){
+                                    PhIcon(R.drawable.ph_x, label, modifier=Modifier.size(13.dp), tint=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.floatingSurface(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal=6.dp,vertical=2.dp),
+                    verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(2.dp),
+                ) {
+                    val actions = if(tableActive) listOf(
+                        Triple("table-row",R.drawable.ph_rows,"+ Row"),
+                        Triple("table-column",R.drawable.ph_columns,"+ Col"),
+                        Triple("table-row-before",R.drawable.ph_rows,"Row ↑"),
+                        Triple("table-column-before",R.drawable.ph_columns,"Col ←"),
+                        Triple("table-header",R.drawable.ph_table,"Header"),
+                        Triple("table-move-row-up",R.drawable.ph_rows,"Move ↑"),
+                        Triple("table-move-row-down",R.drawable.ph_rows,"Move ↓"),
+                        Triple("table-move-col-left",R.drawable.ph_columns,"Move ←"),
+                        Triple("table-move-col-right",R.drawable.ph_columns,"Move →"),
+                        Triple("table-delete-row",R.drawable.ph_minus,"Del row"),
+                        Triple("table-delete-column",R.drawable.ph_minus,"Del col"),
+                        Triple("table-delete",R.drawable.ph_trash,"Delete table"),
+                        Triple("undo",R.drawable.ph_arrow_counter_clockwise,"Undo"),
+                    ) else listOf(
+                        Triple("blocks",R.drawable.ph_plus,"Insert block"),
+                        Triple("heading",R.drawable.ph_text_h,"Heading"),
+                        Triple("bold",R.drawable.ph_text_b,"Bold"),
+                        Triple("italic",R.drawable.ph_text_italic,"Italic"),
+                        Triple("strike",R.drawable.ph_text_strikethrough,"Strikethrough"),
+                        Triple("__text_color__",R.drawable.ph_text_aa,"Text color"),
+                        Triple("__highlight__",R.drawable.ph_highlighter,"Highlight"),
+                        Triple("link",R.drawable.ph_link_simple,"Link"),
+                        Triple("callout",R.drawable.ph_quotes,"Callout"),
+                        Triple("embed",R.drawable.ph_globe,"Embed"),
+                        Triple("bullet",R.drawable.ph_list_bullets,"Bulleted list"),
+                        Triple("task",R.drawable.ph_list_checks,"Checklist"),
+                        Triple("quote",R.drawable.ph_quotes,"Quote"),
+                        Triple("code",R.drawable.ph_code,"Inline code"),
+                        Triple("block-move-up",R.drawable.ph_rows,"Move up"),
+                        Triple("block-move-down",R.drawable.ph_rows,"Move down"),
+                        Triple("block-duplicate",R.drawable.ph_file_text,"Duplicate"),
+                        Triple("attachment",R.drawable.ph_paperclip,"Attach file"),
+                        Triple("undo",R.drawable.ph_arrow_counter_clockwise,"Undo"),
+                        Triple("redo",R.drawable.ph_arrow_clockwise,"Redo"),
+                    )
+                    actions.forEach { (action,icon,label) ->
+                        val isActive = action in activeMarks ||
+                            (action=="__highlight__" && colorTray=="highlight") ||
+                            (action=="__text_color__" && colorTray=="text")
+                        val chipText = when {
+                            tableActive && action in listOf("table-row","table-column","table-row-before","table-column-before","table-header","table-move-row-up","table-move-row-down","table-move-col-left","table-move-col-right","table-delete-row","table-delete-column") -> label
+                            action in listOf("callout","embed","block-move-up","block-move-down","block-duplicate") -> label
+                            else -> null
+                        }
+                        if(chipText != null){
+                            MotionAction(
+                                onClick={ controller?.command(action) },
+                                modifier=Modifier.height(34.dp),
+                                primary=false,
+                            ) {
+                                PhIcon(icon,label,modifier=Modifier.size(15.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer)
+                                Spacer(Modifier.size(4.dp))
+                                Text(chipText,color=MaterialTheme.colorScheme.onSurface,style=MaterialTheme.typography.labelSmall)
+                            }
+                        } else MotionIconButton(
+                            onClick={
+                                when(action){
+                                    "__highlight__" -> colorTray = if(colorTray=="highlight") null else "highlight"
+                                    "__text_color__" -> colorTray = if(colorTray=="text") null else "text"
+                                    else -> { colorTray = null; controller?.command(action) }
+                                }
+                            },
+                            modifier=Modifier.size(38.dp).background(
+                                if(isActive)MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                                androidx.compose.foundation.shape.RoundedCornerShape(50),
+                            ),
+                        ) {
+                            PhIcon(icon,label,modifier=Modifier.size(19.dp),tint=if(isActive)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
             }

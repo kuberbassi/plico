@@ -3,16 +3,16 @@
   --font-display: "Bricolage Grotesque", "DM Sans", system-ui, sans-serif;
   --font-body: "DM Sans", system-ui, sans-serif;
   font-family: var(--font-body);
-  --page: #ffffff;
-  --popover: #ffffff;
-  --raised: #f1f4fa;
-  --selected: #e6ecff;
-  --ink: #141923;
-  --secondary: #485163;
-  --muted: #667085;
-  --accent: #3b6ef5;
-  --accent-text: #2a5be0;
-  --line: rgba(20, 25, 35, 0.1);
+  --page: #f5f7fc;
+  --popover: #f8faff;
+  --raised: #e6ebf5;
+  --selected: #dbe4fb;
+  --ink: #111827;
+  --secondary: #3b465c;
+  --muted: #5b667d;
+  --accent: #3162e8;
+  --accent-text: #2250d4;
+  --line: rgba(15, 23, 42, 0.11);
   background: var(--page);
   color: var(--ink);
 }
@@ -20,15 +20,15 @@
 h1, h2, h3, .document-content h1, .document-content h2, .document-content h3 { font-family: var(--font-display); }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 4px 20px 24px; }
-:root.native-toolbar body { padding-bottom: 58px; }
+:root.native-toolbar body { padding: 4px 18px 84px 28px; }
 :root.native-toolbar .format-bubble { display: none !important; }
 :root.native-toolbar .command-menu {
   left: 12px !important;
   right: 12px;
   top: auto !important;
-  bottom: 58px;
+  bottom: 62px;
   width: auto;
-  max-height: min(260px, max(150px, calc(100vh - 70px)));
+  max-height: min(260px, max(150px, calc(100vh - 76px)));
 }
 button,input { font: inherit; }
 button { color: inherit; }

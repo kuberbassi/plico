@@ -55,6 +55,7 @@ function EmbeddedEditor() {
     window.plicoEditor={
       receive:(markdown,dark,docId)=>{
         document.documentElement.classList.toggle("dark",dark);
+        document.documentElement.classList.toggle("light",!dark);
         setDocumentState(previous=>{
           const nextId=docId??previous.docId;
           if(nextId!==previous.docId){
