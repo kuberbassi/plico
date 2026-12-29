@@ -3,20 +3,20 @@
   <h1>plico</h1>
   <p><strong>Notes. Todos. Clarity.</strong></p>
   <p>A small, offline-first workspace for everything on your mind.</p>
-  <p>Windows ? Android</p>
+  <p>Windows &amp; Android</p>
 </div>
 
-<p align="center"><img src="docs/plico-windows.png" alt="Plico Windows note editor showing a callout, checklist and quote" width="900" /></p>
+<p align="center"><img src="docs/plico-windows.png" alt="Plico Windows workspace with note cards and a todo list" width="900" /></p>
 
 ## Make room for your thoughts
 
-- **Write freely** ? a rich block editor with slash commands, callouts, quotes, headings, toggles, tables, code, checklists and attachments.
-- **Stay on top of things** ? newest-first todos, reminders, and repeating tasks.
-- **Keep everything close** ? nested folders, favourites, recent notes, archive, a 15-day note bin and offline search.
-- **Feel at home** ? tactile springs, animated note transitions, frosted controls and light/dark appearance.
-- **Connect when you want** ? optional private Google Drive sync and Gemini-assisted formatting.
+- **Write freely** - a rich block editor with slash commands, callouts, quotes, headings, toggles, tables, code, checklists and attachments.
+- **Stay on top of things** - newest-first todos, quick deletion, custom reminders, and repeating tasks.
+- **Keep everything close** - nested folders, favourites, recent notes, archive, a 15-day note bin and offline search.
+- **Feel at home** - tactile springs, animated note transitions, compact navigation and light/dark appearance.
+- **Connect when you want** - optional private Google Drive sync and Gemini-assisted formatting.
 
-Both apps use a shared Rust and SQLite core, the Tiptap editor and Phosphor icons.
+Both apps use a shared Rust and SQLite core, the Tiptap editor and Phosphor icons. On Windows, closing the workspace releases its rendering processes while reminders and sync continue in the tray. Enable **Launch at sign-in** in Settings for quiet background startup.
 
 ## Build
 

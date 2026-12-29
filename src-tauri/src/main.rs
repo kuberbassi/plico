@@ -1,26 +1,245 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, SyncSender},
+        Mutex,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tauri::{
     menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    Emitter, Manager, State,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow,
+    WebviewWindowBuilder,
 };
+
+struct WindowGeometry {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    maximized: bool,
+}
 
 struct AppState {
     root: PathBuf,
+    reminder_wake: SyncSender<()>,
+    sync_wake: SyncSender<()>,
+    drive_connected: AtomicBool,
+    generation: AtomicU64,
+    window_gate: Mutex<()>,
+    geometry: Mutex<Option<WindowGeometry>>,
+}
+
+fn dispatch(root: &std::path::Path, request: Value) -> Value {
+    serde_json::from_str(&plico_core::dispatch(root, &request.to_string())).unwrap_or_default()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
 }
 
 #[tauri::command]
 async fn core_call(state: State<'_, AppState>, request: Value) -> Result<Value, String> {
     let root = state.root.clone();
+    let op = request["op"].as_str().unwrap_or("").to_owned();
+    let affects_deadline = op == "sync"
+        || op == "purge_bin"
+        || (op == "patch"
+            && [
+                "reminderAt",
+                "repeatMinutes",
+                "repeatUntil",
+                "completed",
+                "archived",
+                "deleted",
+                "trashedAt",
+            ]
+            .iter()
+            .any(|field| request["args"]["patch"].get(*field).is_some()));
+    let response = tauri::async_runtime::spawn_blocking(move || dispatch(&root, request))
+        .await
+        .map_err(|error| error.to_string())?;
+    if response["ok"] == true {
+        if affects_deadline {
+            let _ = state.reminder_wake.try_send(());
+        }
+        if op == "settings" {
+            let connected = response["value"]["driveConnected"] == true;
+            if state.drive_connected.swap(connected, Ordering::Relaxed) != connected {
+                let _ = state.sync_wake.try_send(());
+            }
+        }
+        if matches!(
+            op.as_str(),
+            "drive_connect" | "drive_config" | "drive_disconnect" | "drive_exchange"
+        ) {
+            let _ = state.sync_wake.try_send(());
+        }
+    }
+    Ok(response)
+}
+
+#[tauri::command]
+fn startup_enabled() -> Result<bool, String> {
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_READ},
+        RegKey,
+    };
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        KEY_READ,
+    );
+    match key {
+        Ok(key) => match key.get_value::<String, _>("Plico") {
+            Ok(value) => Ok(!value.is_empty()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.to_string()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_startup(enabled: bool) -> Result<bool, String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+        .map_err(|error| error.to_string())?;
+    if enabled {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        key.set_value("Plico", &format!("\"{}\" --background", exe.display()))
+            .map_err(|error| error.to_string())?;
+    } else if let Err(error) = key.delete_value("Plico") {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.to_string());
+        }
+    }
+    startup_enabled()
+}
+
+#[cfg(windows)]
+fn apply_chrome(window: &WebviewWindow) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    let dark = window
+        .theme()
+        .is_ok_and(|theme| theme == tauri::Theme::Dark);
+    let caption: u32 = if dark { 0x002c1f17 } else { 0x00f5f0ed };
+    let text: u32 = if dark { 0x00fdf6f2 } else { 0x003a2315 };
+    let dark_mode: i32 = i32::from(dark);
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_mode as *const _ as _,
+                4,
+            );
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as _, 4);
+        }
+    }
+}
+
+fn configure_window(window: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        apply_chrome(window);
+        let _ = window.with_webview(|webview| unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                }
+            }
+        });
+    }
+    if let Some(icon) = window.app_handle().default_window_icon() {
+        let _ = window.set_icon(icon.clone());
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    let app = app.clone();
+    // WebView2 window creation must occur away from synchronous event handlers.
     tauri::async_runtime::spawn_blocking(move || {
-        let response = plico_core::dispatch(&root, &request.to_string());
-        serde_json::from_str(&response).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        let state = app.state::<AppState>();
+        let Ok(_guard) = state.window_gate.lock() else {
+            return;
+        };
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            let _ = window.emit("workspace-changed", ());
+            return;
+        }
+        let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") else {
+            return;
+        };
+        if let Ok(window) =
+            WebviewWindowBuilder::from_config(&app, config).and_then(|builder| builder.build())
+        {
+            configure_window(&window);
+            if let Ok(geometry) = state.geometry.lock() {
+                if let Some(geometry) = geometry.as_ref() {
+                    if geometry.maximized {
+                        let _ = window.maximize();
+                    } else {
+                        let _ = window.set_position(geometry.position);
+                        let _ = window.set_size(geometry.size);
+                    }
+                }
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
+}
+
+#[tauri::command]
+async fn release_hidden_window(app: AppHandle, generation: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let _guard = state.window_gate.lock().map_err(|_| "Window lock failed")?;
+    if state.generation.load(Ordering::SeqCst) != generation {
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().unwrap_or(true) {
+            return Ok(());
+        }
+        if let (Ok(position), Ok(size), Ok(maximized)) = (
+            window.outer_position(),
+            window.inner_size(),
+            window.is_maximized(),
+        ) {
+            if let Ok(mut geometry) = state.geometry.lock() {
+                *geometry = Some(WindowGeometry {
+                    position,
+                    size,
+                    maximized,
+                });
+            }
+        }
+        window.destroy().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn quit_plico(app: AppHandle) {
+    app.exit(0);
 }
 
 #[cfg(windows)]
@@ -46,9 +265,11 @@ fn toast(title: &str) -> windows::core::Result<()> {
 fn register_toast_identity() -> Result<(), Box<dyn std::error::Error>> {
     use windows::{core::w, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu.create_subkey("Software\\Classes\\AppUserModelId\\com.plico.app")?;
-    key.set_value("DisplayName", &"Plico")?;
+    if std::env::var_os("PLICO_DATA_DIR").is_none() {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hkcu.create_subkey("Software\\Classes\\AppUserModelId\\com.plico.app")?;
+        key.set_value("DisplayName", &"Plico")?;
+    }
     unsafe {
         SetCurrentProcessExplicitAppUserModelID(w!("com.plico.app"))?;
     }
@@ -56,41 +277,66 @@ fn register_toast_identity() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
-                window.with_webview(|webview| unsafe {
-                    if let Ok(core) = webview.controller().CoreWebView2() {
-                        if let Ok(settings) = core.Settings() {
-                            let _ = settings.SetAreDefaultContextMenusEnabled(false);
-                        }
-                    }
-                })?;
+    let background = std::env::args().any(|arg| arg == "--background");
+    #[cfg(windows)]
+    let _ = register_toast_identity();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == "--background") {
+                show_main(app);
             }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
             let root = std::env::var_os("PLICO_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_data_dir()?);
-            plico_core::Store::open(&root).map_err(|e| e.to_string())?;
-            app.manage(AppState { root: root.clone() });
-            #[cfg(windows)]
-            let _ = register_toast_identity();
+            plico_core::Store::open(&root).map_err(|error| error.to_string())?;
+            let (reminder_wake, reminder_receiver) = mpsc::sync_channel(1);
+            let (sync_wake, sync_receiver) = mpsc::sync_channel(1);
+            app.manage(AppState {
+                root: root.clone(),
+                reminder_wake: reminder_wake.clone(),
+                sync_wake,
+                drive_connected: AtomicBool::new(false),
+                generation: AtomicU64::new(0),
+                window_gate: Mutex::new(()),
+                geometry: Mutex::new(None),
+            });
             let open = MenuItem::with_id(app, "open", "Open Plico", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Plico", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
+                .show_menu_on_left_click(false)
                 .tooltip("Plico")
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        show_main(tray.app_handle());
+                    }
+                })
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                    "open" => show_main(app),
+                    "quit" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.emit("workspace-quit", ());
+                            let app = app.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_secs(8));
+                                app.exit(0);
+                            });
+                        } else {
+                            app.exit(0);
                         }
                     }
-                    "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
@@ -98,23 +344,26 @@ fn main() {
             let sync_handle = handle.clone();
             let sync_root = root.clone();
             std::thread::spawn(move || loop {
-                let settings: Value = serde_json::from_str(&plico_core::dispatch(
-                    &sync_root,
-                    &json!({"op":"settings"}).to_string(),
-                ))
-                .unwrap_or_default();
-                if settings["value"]["driveConnected"] == true {
-                    let response: Value = serde_json::from_str(&plico_core::dispatch(
-                        &sync_root,
-                        &json!({"op":"sync"}).to_string(),
-                    ))
-                    .unwrap_or_default();
+                let settings = dispatch(&sync_root, json!({"op":"settings"}));
+                let connected = settings["value"]["driveConnected"] == true;
+                sync_handle
+                    .state::<AppState>()
+                    .drive_connected
+                    .store(connected, Ordering::Relaxed);
+                if connected {
+                    let response = dispatch(&sync_root, json!({"op":"sync"}));
                     if response["ok"] == true {
+                        let _ = reminder_wake.try_send(());
                         let _ = sync_handle.emit("workspace-changed", ());
                     }
-                    std::thread::sleep(Duration::from_secs(120));
-                } else {
-                    std::thread::sleep(Duration::from_secs(10));
+                }
+                // Offline workspaces do not poll every few seconds. Configuration changes wake this thread.
+                let timeout = Duration::from_secs(if connected { 120 } else { 300 });
+                if matches!(
+                    sync_receiver.recv_timeout(timeout),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ) {
+                    break;
                 }
             });
             std::thread::spawn(move || {
@@ -126,33 +375,72 @@ fn main() {
                     );
                 }
                 loop {
-                    {
-                        let response: Value = serde_json::from_str(&plico_core::dispatch(
-                            &root,
-                            &json!({"op":"due"}).to_string(),
-                        ))
-                        .unwrap_or_default();
-                        if let Some(items) = response["value"].as_array() {
-                            for item in items {
-                                let title = item["title"].as_str().unwrap_or("Todo");
-                                #[cfg(windows)]
-                                let _ = toast(title);
-                                let _ = handle.emit("reminder", item);
-                            }
+                    let response = dispatch(&root, json!({"op":"background_tick"}));
+                    let result = &response["value"];
+                    if let Some(items) = result["due"].as_array() {
+                        for item in items {
+                            let title = item["title"].as_str().unwrap_or("Todo");
+                            #[cfg(windows)]
+                            let _ = toast(title);
+                            let _ = handle.emit("reminder", item);
                         }
                     }
-                    std::thread::sleep(Duration::from_secs(10));
+                    if result["purged"] == true {
+                        let _ = handle.emit("workspace-changed", ());
+                    }
+                    let delay = if response["ok"] != true {
+                        30_000
+                    } else {
+                        result["nextWakeAt"]
+                            .as_i64()
+                            .map(|at| (at - now_ms()).clamp(50, 3_600_000))
+                            .unwrap_or(3_600_000)
+                    };
+                    if matches!(
+                        reminder_receiver.recv_timeout(Duration::from_millis(delay as u64)),
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    ) {
+                        break;
+                    }
                 }
             });
+            if !background {
+                show_main(app.handle());
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                let state = window.state::<AppState>();
+                let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
                 let _ = window.hide();
+                let _ = window.emit("workspace-backgrounded", generation);
             }
+            tauri::WindowEvent::ThemeChanged(_) => {
+                #[cfg(windows)]
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    apply_chrome(&webview);
+                }
+            }
+            _ => {}
         })
-        .invoke_handler(tauri::generate_handler![core_call])
-        .run(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![
+            core_call,
+            startup_enabled,
+            set_startup,
+            release_hidden_window,
+            quit_plico
+        ])
+        .build(tauri::generate_context!())
         .expect("Unable to launch Plico");
+    app.run(|_, event| {
+        // The last window can be destroyed while the lightweight tray process stays alive.
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
 }

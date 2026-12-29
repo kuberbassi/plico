@@ -16,6 +16,9 @@ mod online;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) static WRITES: Mutex<()> = Mutex::new(());
 const BIN_RETENTION_MS: i64 = 15 * 24 * 60 * 60 * 1000;
+const ACTIVE_TODO: &str = "json_extract(data,'$.kind')='todo' AND json_extract(data,'$.deleted')=0 AND json_extract(data,'$.archived')=0 AND json_extract(data,'$.completed')=0 AND json_extract(data,'$.reminderAt') IS NOT NULL";
+const TRASHED_NOTE: &str = "json_extract(data,'$.kind')='note' AND json_extract(data,'$.deleted')=0 AND json_extract(data,'$.trashedAt') IS NOT NULL";
+
 const FIELDS: [&str; 13] = [
     "title",
     "body",
@@ -205,6 +208,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS reminder_history (id TEXT PRIMARY KEY, due INTEGER NOT NULL);"
         )?;
+        db.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS items_due ON items(json_extract(data,'$.reminderAt')) WHERE {ACTIVE_TODO};
+             CREATE INDEX IF NOT EXISTS items_bin ON items(json_extract(data,'$.trashedAt')) WHERE {TRASHED_NOTE};"
+        ))?;
         Ok(Self {
             db,
             root: root.to_owned(),
@@ -408,9 +415,23 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn purge_bin(&mut self, timestamp: i64) -> Result<()> {
+    fn scheduled_items(&self, condition: &str, field: &str, timestamp: i64) -> Result<Vec<Item>> {
+        let mut statement = self.db.prepare(&format!(
+            "SELECT data FROM items WHERE {condition} AND json_extract(data,'$.{field}') <= ?1"
+        ))?;
+        let rows = statement.query_map([timestamp], |row| row.get::<_, String>(0))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(serde_json::from_str(&row?)?);
+        }
+        Ok(items)
+    }
+
+    pub(crate) fn purge_bin(&mut self, timestamp: i64) -> Result<bool> {
         let mut purged = false;
-        for mut item in self.items()? {
+        for mut item in
+            self.scheduled_items(TRASHED_NOTE, "trashedAt", timestamp - BIN_RETENTION_MS)?
+        {
             if item.kind != "note"
                 || item.deleted
                 || !item
@@ -437,7 +458,7 @@ impl Store {
         if purged {
             self.cleanup_purged_attachments()?;
         }
-        Ok(())
+        Ok(purged)
     }
 
     fn reorder_folders(&mut self, args: &Value) -> Result<Vec<Item>> {
@@ -632,7 +653,7 @@ impl Store {
     fn due_reminders(&mut self) -> Result<Vec<Item>> {
         let timestamp = now();
         let mut due = Vec::new();
-        for mut item in self.items()? {
+        for mut item in self.scheduled_items(ACTIVE_TODO, "reminderAt", timestamp)? {
             let Some(at) = item.reminder_at else { continue };
             if item.deleted
                 || item.archived
@@ -668,6 +689,26 @@ impl Store {
         Ok(due)
     }
 
+    fn background_tick(&mut self) -> Result<Value> {
+        let purged = self.purge_bin(now())?;
+        let due = self.due_reminders()?;
+        let reminder: Option<i64> = self.db.query_row(&format!(
+            "SELECT MIN(json_extract(data,'$.reminderAt')) FROM items LEFT JOIN reminder_history ON items.id=reminder_history.id WHERE {ACTIVE_TODO} AND (reminder_history.due IS NULL OR reminder_history.due != json_extract(data,'$.reminderAt'))"
+        ), [], |row| row.get(0))?;
+        let trash: Option<i64> = self.db.query_row(
+            &format!(
+                "SELECT MIN(json_extract(data,'$.trashedAt')) FROM items WHERE {TRASHED_NOTE}"
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        let next = reminder
+            .into_iter()
+            .chain(trash.map(|at| at.saturating_add(BIN_RETENTION_MS)))
+            .min();
+        Ok(json!({"due":due,"purged":purged,"nextWakeAt":next}))
+    }
+
     pub fn call(&mut self, request: Value) -> Result<Value> {
         let args = &request["args"];
         let op = require(&request, "op")?;
@@ -695,6 +736,7 @@ impl Store {
                     .join(Self::attachment_name(&require(args, "name")?)?)
             )?))),
             "due" => Ok(json!(self.due_reminders()?)),
+            "background_tick" => self.background_tick(),
             "format" => Ok(json!(tidy_markdown(&require(args, "text")?))),
             "settings" => Ok(json!({
                 "geminiConfigured": self.setting("gemini_key")?.is_some_and(|x| !x.is_empty()),
@@ -896,6 +938,41 @@ mod tests {
         assert!(store
             .patch(&json!({"id":todo.id,"patch":{"trashedAt":timestamp}}))
             .is_err());
+    }
+
+    #[test]
+    fn background_scheduler_tracks_only_pending_reminders_and_bin() {
+        let data = TestData::new();
+        let mut store = data.open();
+        assert_eq!(store.background_tick().unwrap()["nextWakeAt"], Value::Null);
+        let note = store
+            .create(&json!({"kind":"note","title":"Discarded"}))
+            .unwrap();
+        let task = store
+            .create(&json!({"kind":"todo","title":"Reminder"}))
+            .unwrap();
+        let timestamp = now();
+        store
+            .patch(&json!({"id":note.id,"patch":{"trashedAt":timestamp}}))
+            .unwrap();
+        store
+            .patch(&json!({"id":task.id,"patch":{"reminderAt":timestamp+60_000}}))
+            .unwrap();
+        assert_eq!(
+            store.background_tick().unwrap()["nextWakeAt"],
+            json!(timestamp + 60_000)
+        );
+        store
+            .patch(&json!({"id":task.id,"patch":{"completed":true}}))
+            .unwrap();
+        assert_eq!(
+            store.background_tick().unwrap()["nextWakeAt"],
+            json!(timestamp + BIN_RETENTION_MS)
+        );
+        store
+            .patch(&json!({"id":note.id,"patch":{"trashedAt":null}}))
+            .unwrap();
+        assert_eq!(store.background_tick().unwrap()["nextWakeAt"], Value::Null);
     }
 
     #[test]

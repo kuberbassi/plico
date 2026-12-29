@@ -402,7 +402,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     }} onMouseMove={event=>{
       if(!editor||context||event.buttons)return;
       const block=blockAt(event.target as HTMLElement,editor);
-      if(block){const rect=block.element.getBoundingClientRect();setGutter({from:block.from,top:rect.top,left:rect.left});}
+      if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left});}
     }}>
     {editor&&gutter&&gutter.left>=52&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-52}} onMouseDown={event=>event.preventDefault()}>
       <button title="Insert block below" aria-label="Insert block below" onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>

@@ -30,6 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -75,17 +76,17 @@ import java.util.Calendar
 import java.util.Date
 
 private val light = lightColorScheme(
-    primary=Color(0xFF3D58BE),onPrimary=Color.White,primaryContainer=Color(0xFFDFE5FF),
-    onPrimaryContainer=Color(0xFF283B83),secondaryContainer=Color(0xFFE9E3F6),
-    onSecondaryContainer=Color(0xFF4B426B),background=Color(0xFFFAF9F6),surface=Color(0xFFFAF9F6),
-    surfaceContainer=Color(0xFFF1EFEB),surfaceContainerLow=Color(0xFFEEEDF1),onSurface=Color(0xFF292B32),
-    onSurfaceVariant=Color(0xFF565B68),outline=Color(0xFFA8A6AF)
+    primary=Color(0xFF235BE0),onPrimary=Color.White,primaryContainer=Color(0xFFDAE5FF),
+    onPrimaryContainer=Color(0xFF153F97),secondaryContainer=Color(0xFFD6F3EB),
+    onSecondaryContainer=Color(0xFF087F73),background=Color(0xFFF9FAFC),surface=Color(0xFFF9FAFC),
+    surfaceContainer=Color(0xFFEDF0F5),surfaceContainerLow=Color(0xFFE8EDF5),onSurface=Color(0xFF15233A),
+    onSurfaceVariant=Color(0xFF43536C),outline=Color(0xFFA0B0C7)
 )
 private val dark = darkColorScheme(
-    primary=Color(0xFFAAB8FF),onPrimary=Color(0xFF182653),primaryContainer=Color(0xFF353D59),
-    secondaryContainer=Color(0xFF353D59),background=Color(0xFF1B1C22),surface=Color(0xFF1B1C22),
-    surfaceContainer=Color(0xFF22232B),surfaceContainerLow=Color(0xFF30323D),
-    onSurface=Color(0xFFEDEEF3),onSurfaceVariant=Color(0xFFB9BBC7)
+    primary=Color(0xFF76A9FF),onPrimary=Color(0xFF101E38),primaryContainer=Color(0xFF293E62),
+    secondaryContainer=Color(0xFF293E62),background=Color(0xFF121923),surface=Color(0xFF121923),
+    surfaceContainer=Color(0xFF171F2C),surfaceContainerLow=Color(0xFF273448),
+    onSurface=Color(0xFFF2F6FD),onSurfaceVariant=Color(0xFFBCCCE1)
 )
 private data class Destination(val id:String,val label:String,val icon:Int)
 private val destinations=listOf(
@@ -417,10 +418,14 @@ private fun WorkspaceContent(
 ) {
     val haze=rememberHazeState()
     val titleEntries=if(subfolders.isEmpty())1 else 2
+    val grouped=query.isBlank()&&(page=="all"||currentFolder!=null)
+    val noteItems=items.filter{it.kind=="note"}
+    val todoItems=items.filter{it.kind=="todo"}
+    val displayItems=if(grouped)noteItems+todoItems else items
     LaunchedEffect(focusTodo,items.size){
         if(focusTodo!=null){
-            val index=items.indexOfFirst{it.id==focusTodo}
-            if(index>=0)gridState.animateScrollToItem(titleEntries+index)
+            val index=displayItems.indexOfFirst{it.id==focusTodo}
+            if(index>=0)gridState.animateScrollToItem(titleEntries+index+if(grouped)2 else 0)
         }
     }
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)){
@@ -435,7 +440,7 @@ private fun WorkspaceContent(
                     Column(Modifier.weight(1f)){
                         Text(title,fontSize=34.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-.9).sp)
                         Spacer(Modifier.height(5.dp))
-                        Text("${items.size} ${if(items.size==1)"item" else "items"}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if(grouped)"${noteItems.size} ${if(noteItems.size==1)"note" else "notes"}, ${todoItems.size} ${if(todoItems.size==1)"todo" else "todos"}" else "${items.size} ${if(items.size==1)"item" else "items"}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if(currentFolder!=null)ItemOptions(currentFolder,onOpen,onPatch,onReminder,onMove,onDelete)
                 }
@@ -443,19 +448,42 @@ private fun WorkspaceContent(
             if(subfolders.isNotEmpty())item(key="folders",span={GridItemSpan(maxLineSpan)}){
                 FolderShelf(subfolders,onFolder,onReorder,Modifier.padding(bottom=8.dp))
             }
-            items(items,key={it.id},span={target->GridItemSpan(if(target.kind=="note")1 else maxLineSpan)}){ target ->
+            fun LazyGridScope.drawItems(entries:List<Item>){
+                items(entries,key={it.id},span={target->GridItemSpan(if(target.kind=="note")1 else maxLineSpan)}){ target ->
                 val morph=if(target.kind=="folder")Modifier else sharedScope.noteMorph(target.id,visibility,
                     restingRadius=if(target.kind=="note")PlicoMotion.CardRadius else 16.dp,movingRadius=0.dp)
                 if(target.kind=="todo")TodoStackRow(target,focusTodo==target.id,onFocusHandled,
                     onTitle={onPatch(target,obj("title" to it))},onCheck={onPatch(target,obj("completed" to it))},
                     onNext={if(target.title.isNotBlank()&&!target.archived&&query.isBlank())onNewTodo(target)},
-                    onOpen=onOpen,onPatch=onPatch,onReminder=onReminder,onMove=onMove,onDelete=onDelete,modifier=Modifier.animateItem().then(morph))
+                    onOpen=onOpen,onPatch=onPatch,onReminder=onReminder,onMove=onMove,onDelete=onDelete,onQuickDelete={onPatch(target,obj("deleted" to true))},modifier=Modifier.animateItem().then(morph))
                 else if(target.kind=="note")NoteCard(target,onOpen={if(target.trashedAt==null)onOpen(target)},modifier=Modifier.animateItem().then(morph),
                     options={ItemOptions(target,onOpen,onPatch,onReminder,onMove,onDelete)})
                 else Row(Modifier.fillMaxWidth().clip(PlicoSquircle(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow).clickable{onFolder(target)}.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
                     PhIcon(R.drawable.ph_folder);Spacer(Modifier.width(12.dp));Text(target.displayTitle,Modifier.weight(1f));PhIcon(R.drawable.ph_caret_right,modifier=Modifier.size(18.dp))
                 }
             }
+            }
+            if(grouped){
+                item(key="notes-header",span={GridItemSpan(maxLineSpan)}){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                        PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Notes",fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                        MotionIconButton(onClick={onCreate("note")}){PhIcon(R.drawable.ph_plus,"Add note")}
+                    }
+                }
+                drawItems(noteItems)
+                item(key="todos-header",span={GridItemSpan(maxLineSpan)}){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                        PhIcon(R.drawable.ph_list_checks,tint=MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Todos",fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                        if(todoItems.isNotEmpty())Text("${todoItems.count{it.completed}}/${todoItems.size}",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        MotionIconButton(onClick={onCreate("todo")}){PhIcon(R.drawable.ph_plus,"Add todo")}
+                    }
+                }
+                drawItems(todoItems)
+            }else drawItems(displayItems)
             if(items.isEmpty()&&(query.isNotBlank()||(page=="archive"||page=="bin")))item(span={GridItemSpan(maxLineSpan)}){
                 Text(if(query.isNotBlank())"No matching items" else if(page=="bin")"Your bin is empty. Notes stay here for 15 days." else "Your archive is empty",Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -512,7 +540,7 @@ private fun PhosphorCheck(checked:Boolean,onChange:(Boolean)->Unit,modifier:Modi
 @Composable
 private fun TodoStackRow(
     item:Item,focus:Boolean,onFocusHandled:()->Unit,onTitle:(String)->Unit,onCheck:(Boolean)->Unit,onNext:()->Unit,
-    onOpen:(Item)->Unit,onPatch:(Item,JSONObject)->Unit,onReminder:(Item)->Unit,onMove:(Item)->Unit,onDelete:(Item)->Unit,
+    onOpen:(Item)->Unit,onPatch:(Item,JSONObject)->Unit,onReminder:(Item)->Unit,onMove:(Item)->Unit,onDelete:(Item)->Unit,onQuickDelete:()->Unit,
     modifier:Modifier=Modifier,
 ){
     val requester=remember{FocusRequester()}
@@ -526,6 +554,7 @@ private fun TodoStackRow(
             decorationBox={inner->Box{if(item.title.isEmpty())Text("New todo",color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=16.sp);inner()}})
         if(item.reminder!=null)MotionIconButton(onClick={onReminder(item)}){PhIcon(R.drawable.ph_bell_fill,"Reminder",modifier=Modifier.size(18.dp))}
         if(item.favorite)PhIcon(R.drawable.ph_star_fill,"Favourite",modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.primary)
+        MotionIconButton(onClick=onQuickDelete){PhIcon(R.drawable.ph_trash,"Delete todo",modifier=Modifier.size(19.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)}
         ItemOptions(item,onOpen,onPatch,onReminder,onMove,onDelete)
     }
 }

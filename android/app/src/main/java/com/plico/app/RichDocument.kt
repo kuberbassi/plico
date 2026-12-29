@@ -257,14 +257,14 @@ fun RichDocument(
                 settings.setSupportMultipleWindows(false)
                 webViewClient = EditorClient(ctx)
                 addJavascriptInterface(bridge, "PlicoNative")
-                setBackgroundColor(if (dark) 0xFF1B1C22.toInt() else 0xFFFAF9F6.toInt())
+                setBackgroundColor(if (dark) 0xFF121923.toInt() else 0xFFF9FAFC.toInt())
                 loadUrl(EDITOR_URL)
             }
         },
         update = { web ->
             controller.desired = markdown
             controller.dark = dark
-            web.setBackgroundColor(if (dark) 0xFF1B1C22.toInt() else 0xFFFAF9F6.toInt())
+            web.setBackgroundColor(if (dark) 0xFF121923.toInt() else 0xFFF9FAFC.toInt())
             controller.sync()
         },
         onRelease = { web ->
