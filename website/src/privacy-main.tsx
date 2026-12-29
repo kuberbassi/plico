@@ -28,7 +28,7 @@ createRoot(document.getElementById("root")!).render(
       <section>
         <h2>2. Local-first data storage</h2>
         <p>
-          By default, everything you create in Plico—notes, todos, folders, reminders, attachments, and settings—is
+          By default, everything you create in Plico (notes, todos, folders, reminders, attachments, and settings) is
           stored solely on your own device in a local SQLite database. Plico does <strong>not</strong> run a central
           backend server, does not collect analytics or telemetry, and does not sell, rent, or share personal data with
           advertisers or third parties.

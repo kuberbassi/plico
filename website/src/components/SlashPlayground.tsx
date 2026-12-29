@@ -119,7 +119,7 @@ export function SlashPlayground() {
                     onClick={() => setToggleOpen((v) => !v)}
                   >
                     <CaretRight size={16} />
-                    <span>Meeting notes — Thursday check-in</span>
+                    <span>Meeting notes - Thursday check-in</span>
                   </button>
                   <AnimatePresence initial={false}>
                     {toggleOpen && (
@@ -139,7 +139,7 @@ export function SlashPlayground() {
               {active === "quote" && (
                 <blockquote className="sp-quote">
                   Good tools disappear the moment you start thinking.
-                  <cite>— Plico design principle</cite>
+                  <cite>- Plico design principle</cite>
                 </blockquote>
               )}
               {active === "code" && (
@@ -152,7 +152,7 @@ cargo test -p plico-core --offline
             </motion.div>
           </AnimatePresence>
           <p className="slash-hint">
-            Stored cleanly as Markdown — rich copy, paste, and image attachments built in.
+            Stored cleanly as Markdown, with rich copy, paste, and image attachments built in.
           </p>
         </div>
       </div>

@@ -66,7 +66,7 @@ createRoot(document.getElementById("root")!).render(
         <h2>6. Disclaimer of warranties</h2>
         <p>
           Plico is provided <strong>&ldquo;AS IS&rdquo;</strong> and <strong>&ldquo;AS AVAILABLE&rdquo;</strong>,
-          without warranties of any kind—express or implied—including merchantability, fitness for a particular purpose,
+          without warranties of any kind (express or implied), including merchantability, fitness for a particular purpose,
           availability, or uninterrupted/error-free operation.
         </p>
       </section>

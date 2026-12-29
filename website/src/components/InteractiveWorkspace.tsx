@@ -37,7 +37,7 @@ const demoNotes: DemoNote[] = [
     ],
     fullBody: [
       "Make room for what matters. Keep ideas close, tidy, and easy to find without fighting nested menus.",
-      "Every note lives in a fast local SQLite store and formats cleanly with / commands — headings, checklists, callouts, toggles, and tables.",
+      "Every note lives in a fast local SQLite store and formats cleanly with / commands: headings, checklists, callouts, toggles, and tables.",
     ],
   },
   {
@@ -51,7 +51,7 @@ const demoNotes: DemoNote[] = [
     ],
     fullBody: [
       "Books worth slowing down for.",
-      "The Elements of Typographic Style — Robert Bringhurst. Grid Systems in Graphic Design — Josef Muller-Brockmann.",
+      "The Elements of Typographic Style - Robert Bringhurst. Grid Systems in Graphic Design - Josef Muller-Brockmann.",
     ],
   },
   {

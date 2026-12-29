@@ -1,10 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { MotionConfig, motion } from "motion/react";
 import { Sun, Moon, ArrowLeft, GithubLogo, EnvelopeSimple, ShieldCheck, Scroll } from "@phosphor-icons/react";
-import { REPO_URL, RELEASES_LATEST_URL } from "./useLatestRelease";
+import { REPO_URL } from "./useLatestRelease";
 
-const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
-const SECURITY_URL = `${REPO_URL}/blob/main/SECURITY.md`;
 const CREATOR_URL = "https://kuberbassi.com";
 const MAIL_URL = "mailto:me@kuberbassi.com";
 
@@ -98,28 +96,14 @@ export function LegalLayout({
 
         <footer className="footer">
           <div className="footer-brand">
-            <img src="/plico-mark.svg" alt="" width="20" height="20" />
-            <strong>
-              Plico<span>.</span>
-            </strong>
-            <span className="footer-sep" aria-hidden="true">·</span>
+            <span>© {year} </span>
             <a href={CREATOR_URL} target="_blank" rel="noreferrer" className="footer-author">
-              © {year} Kuber Bassi
+              Kuber Bassi
             </a>
           </div>
           <div className="footer-links">
-            <a href="/">Home</a>
             <a href="/privacy/">Privacy</a>
             <a href="/terms/">Terms</a>
-            <a href={RELEASES_LATEST_URL} target="_blank" rel="noreferrer">
-              Releases
-            </a>
-            <a href={SECURITY_URL} target="_blank" rel="noreferrer">
-              Security
-            </a>
-            <a href={LICENSE_URL} target="_blank" rel="noreferrer">
-              AGPL-3.0
-            </a>
             <div className="footer-icons">
               <a
                 href={REPO_URL}

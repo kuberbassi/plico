@@ -177,7 +177,7 @@ export function App() {
             >
               <InteractiveWorkspace />
               <p className="preview-caption">
-                Try it right here — switch views, check off a todo, add one to the top, or open a note.
+                Try it right here - switch views, check off a todo, add one to the top, or open a note.
               </p>
             </motion.div>
           </section>
@@ -208,7 +208,7 @@ export function App() {
                 </span>
                 <h3>Live Markdown, zero raw syntax</h3>
                 <p>
-                  No split preview panes needed. Type <code>###</code>, <code>**bold**</code>, <code>- [ ]</code>, or <code>/</code> for headings, checklists, toggles, callouts, quotes, code blocks, and tables—works identically on desktop and Android keyboards.
+                  No split preview panes needed. Type <code>###</code>, <code>**bold**</code>, <code>- [ ]</code>, or <code>/</code> for headings, checklists, toggles, callouts, quotes, code blocks, and tables. Works identically on desktop and Android keyboards.
                 </p>
                 <div className="bento-pills">
                   <span>/heading</span>
@@ -260,7 +260,7 @@ export function App() {
                 </span>
                 <h3>Private sync &amp; verified backups</h3>
                 <p>
-                  Connect your own Google Drive <code>appDataFolder</code> for two-way per-device sync with field-level merges and permanent tombstones—or export/import SHA-256 verified JSON backups anytime (secrets are never included).
+                  Connect your own Google Drive <code>appDataFolder</code> for two-way per-device sync with field-level merges and permanent tombstones, or export/import SHA-256 verified JSON backups anytime (secrets are never included).
                 </p>
                 <div className="bento-meta">
                   <span><Desktop size={15} /> Quiet tray lifecycle</span>
@@ -308,7 +308,7 @@ export function App() {
                 </span>
                 <h3>Tuned for long writing sessions</h3>
                 <p>
-                  Light by day, dark by night—paired with <strong>Bricolage Grotesque</strong> headings, <strong>DM Sans</strong> body copy, and restrained cobalt accents.
+                  Light by day, dark by night - paired with <strong>Bricolage Grotesque</strong> headings, <strong>DM Sans</strong> body copy, and restrained cobalt accents.
                 </p>
               </div>
               <div className="theme-strip-actions">
@@ -351,7 +351,7 @@ export function App() {
                     {release.tag && release.hasWindowsAsset && <span className="dl-tag">{release.tag}</span>}
                   </div>
                   <p className="dl-tile-meta">{windowsMeta}</p>
-                  {windowsButton(release.hasWindowsAsset ? "Download installer" : "Open Releases", "primary")}
+                  {windowsButton(release.hasWindowsAsset ? "Download installer" : "View releases", "primary")}
                 </div>
                 <div className="dl-tile">
                   <div className="dl-tile-head">
@@ -360,46 +360,39 @@ export function App() {
                     {release.tag && release.hasAndroidAsset && <span className="dl-tag">{release.tag}</span>}
                   </div>
                   <p className="dl-tile-meta">{androidMeta}</p>
-                  {androidButton(release.hasAndroidAsset ? "Get APK on GitHub" : "Open Releases", "secondary")}
+                  {androidButton(release.hasAndroidAsset ? "Get APK on GitHub" : "View releases", "secondary")}
                 </div>
               </div>
 
               <p className="dl-note">
-                Every release ships with <code>checksums-sha256.txt</code>, Ed25519 manifest signature, and GitHub build attestations. Windows installers are currently unsigned (SmartScreen may show a prompt — click <em>More info → Run anyway</em> after verifying checksums).
+                SHA-256 checksums and build attestations included. Windows may show SmartScreen (click <em>More info -&gt; Run anyway</em>).
               </p>
 
-              <a href={release.releaseUrl} target="_blank" rel="noreferrer" className="dl-repo">
-                <GithubLogo size={16} /> View all releases &amp; checksums on GitHub
-              </a>
+              <div className="dl-links-row">
+                <a href={release.releaseUrl} target="_blank" rel="noreferrer">
+                  <GithubLogo size={15} /> Releases
+                </a>
+                <a href={SECURITY_URL} target="_blank" rel="noreferrer">
+                  Security
+                </a>
+                <a href={LICENSE_URL} target="_blank" rel="noreferrer">
+                  AGPL-3.0
+                </a>
+              </div>
             </motion.div>
           </section>
         </main>
 
         <footer className="footer">
           <div className="footer-brand">
-            <img src="/plico-mark.svg" alt="" width="20" height="20" />
-            <strong>
-              Plico<span>.</span>
-            </strong>
-            <span className="footer-sep" aria-hidden="true">·</span>
+            <span>© {year} </span>
             <a href={CREATOR_URL} target="_blank" rel="noreferrer" className="footer-author">
-              © {year} Kuber Bassi
+              Kuber Bassi
             </a>
           </div>
           <div className="footer-links">
-            <a href="#features">Features</a>
-            <a href="#editor">Editor</a>
             <a href="/privacy/">Privacy</a>
             <a href="/terms/">Terms</a>
-            <a href={release.releaseUrl} target="_blank" rel="noreferrer">
-              Releases
-            </a>
-            <a href={SECURITY_URL} target="_blank" rel="noreferrer">
-              Security
-            </a>
-            <a href={LICENSE_URL} target="_blank" rel="noreferrer">
-              AGPL-3.0
-            </a>
             <div className="footer-icons">
               <a
                 href={REPO_URL}
