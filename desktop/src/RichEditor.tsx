@@ -154,6 +154,17 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   const [tableTools,setTableTools]=useState<Position|null>(null);
   const tableActive=useRef(false);
   const [gutter,setGutter]=useState<{from:number;top:number;left:number}|null>(null);
+  const gutterTimer = useRef<number | null>(null);
+  const cancelGutterHide = () => {
+    if (gutterTimer.current !== null) {
+      window.clearTimeout(gutterTimer.current);
+      gutterTimer.current = null;
+    }
+  };
+  const scheduleGutterHide = () => {
+    cancelGutterHide();
+    gutterTimer.current = window.setTimeout(() => setGutter(null), 320);
+  };
   const fileInput = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -166,7 +177,14 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       label:"Paste image",description:"Insert an image from the clipboard",icon:ImageIcon,keywords:"paste clipboard",
       run:()=>latest.current.services.requestClipboardImage?.(),
     });
-    const commands = [...blockCommands,...files];
+    const commands:BlockCommand[] = [...blockCommands,{
+      label:"Link",description:"Insert a link with optional display text",icon:LinkSimple,keywords:"link url href web anchor",
+      run:e=>{
+        const range={from:e.state.selection.from,to:e.state.selection.to};
+        setLinkCopied(false);
+        setLink({value:"",label:e.state.doc.textBetween(range.from,range.to),range,position:positionAt(e,range.from,true),mode:"edit"});
+      },
+    },...files];
     if(latest.current.onReformat)commands.push({
       label:"Reformat",description:"Review a suggested text revision",icon:TextAlignLeft,keywords:"ai clean organize organise",
       run:()=>latest.current.onReformat?.(),
@@ -186,11 +204,16 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     if(!active||latest.current.onTableChange){setTableTools(null);return;}
     const dom=editor.view.domAtPos(editor.state.selection.from).node;
     const element=dom instanceof HTMLElement?dom:dom.parentElement;
+    const cell=element?.closest("td,th");
     const table=element?.closest("table");
     if(!table){setTableTools(null);return;}
-    const rect=table.getBoundingClientRect();
-    if(rect.bottom<0||rect.top>window.innerHeight){setTableTools(null);return;}
-    const next={left:Math.max(10,Math.min(rect.left,window.innerWidth-278)),top:Math.max(8,Math.min(rect.top-41,window.innerHeight-48))};
+    const anchor=(cell??table).getBoundingClientRect();
+    if(anchor.bottom<0||anchor.top>window.innerHeight){setTableTools(null);return;}
+    const barWidth=256;
+    const next={
+      left:Math.max(10,Math.min(anchor.left,window.innerWidth-barWidth-12)),
+      top:Math.max(8,Math.min(anchor.top-40,window.innerHeight-48)),
+    };
     setTableTools(previous=>previous?.left===next.left&&previous.top===next.top?previous:next);
   };
   const refreshMenus = (editor:Editor) => {
@@ -456,7 +479,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     const onHidden=()=>{if(document.hidden)flushChange();};
     document.addEventListener("visibilitychange",onHidden);
     window.addEventListener("pagehide",flushChange);
-    return()=>{flushChange();document.removeEventListener("visibilitychange",onHidden);window.removeEventListener("pagehide",flushChange);};
+    return()=>{flushChange();cancelGutterHide();document.removeEventListener("visibilitychange",onHidden);window.removeEventListener("pagehide",flushChange);};
   },[flushChange]);
   useEffect(()=>{
     if(!editor||value===lastEmitted.current)return;
@@ -522,7 +545,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         {label:"Move down",icon:ArrowDown,disabled:index===editor.state.doc.childCount-1,run:()=>move(1)}
       );
       if(node.type.name==="callout")for(const kind of calloutKinds)actions.push({label:kind.label+" callout",icon:kind.icon,run:()=>{editor.view.dispatch(editor.state.tr.setNodeMarkup(from,undefined,{...node.attrs,kind:kind.id}));}});
-      if(node.isTextblock)actions.push({label:"Turn into callout",icon:Info,run:()=>{selectBlock();editor.chain().focus().wrapIn("callout").run();}},
+      if(editor.isActive("callout"))actions.push({label:"Remove callout (keep text)",icon:X,run:()=>{editor.chain().focus().lift("callout").run();}});
+      if(node.isTextblock)actions.push({label:"Wrap in callout",icon:Info,run:()=>{selectBlock();editor.chain().focus().wrapIn("callout").run();}},
         {label:"Turn into heading",icon:TextHTwo,run:()=>{selectBlock();editor.chain().focus().setHeading({level:2}).run();}},
         {label:"Turn into checklist",icon:ListChecks,run:()=>{selectBlock();editor.chain().focus().toggleTaskList().run();}});
       if(editor.isActive("table"))actions.push(
@@ -578,16 +602,19 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       showContext(event.clientX,event.clientY,event.target as HTMLElement);
     }} onMouseMove={event=>{
       if(!editor||context||event.buttons)return;
+      cancelGutterHide();
       const block=blockAt(event.target as HTMLElement,editor);
       if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left});}
-    }} onMouseLeave={event=>{if(!(event.relatedTarget instanceof HTMLElement)||!event.relatedTarget.closest(".block-gutter"))setGutter(null);}}>
-    {editor&&gutter&&gutter.left>=56&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-56}} onMouseLeave={()=>setGutter(null)} onMouseDown={event=>event.preventDefault()}>
+    }} onMouseLeave={()=>{scheduleGutterHide();}}>
+    {editor&&gutter&&gutter.left>=56&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-60}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide} onMouseDown={event=>event.preventDefault()}>
       <button title="Insert block below" aria-label="Insert block below" onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
       <button title="Block actions" aria-label="Block actions" onClick={event=>{const node=editor.view.nodeDOM(gutter.from);if(node instanceof HTMLElement)showContext(event.clientX,event.clientY,node,true);}}><DotsSixVertical size={19}/></button>
     </div>,document.body)}
     {editor&&tableTools&&!slash&&!context&&createPortal(<div className="table-tools" role="toolbar" aria-label="Table tools" style={{left:tableTools.left,top:tableTools.top}} onMouseDown={event=>event.preventDefault()}>
-      <button title="Add row below" onClick={()=>performAction(editor,"table-row")}><Rows size={16}/><span>Row</span><Plus size={13}/></button>
-      <button title="Add column right" onClick={()=>performAction(editor,"table-column")}><Columns size={16}/><span>Column</span><Plus size={13}/></button>
+      <button title="Insert row above current row" onClick={()=>performAction(editor,"table-row-before")}><Rows size={15}/><span>↑</span></button>
+      <button title="Insert row below current row" onClick={()=>performAction(editor,"table-row")}><Rows size={15}/><span>↓</span></button>
+      <button title="Insert column left of current column" onClick={()=>performAction(editor,"table-column-before")}><Columns size={15}/><span>←</span></button>
+      <button title="Insert column right of current column" onClick={()=>performAction(editor,"table-column")}><Columns size={15}/><span>→</span></button>
       <button aria-label="Table options" title="Table options" onClick={event=>setContext({x:event.clientX,y:event.clientY,actions:[
         {label:"Insert row above",icon:Rows,run:()=>performAction(editor,"table-row-before")},
         {label:"Insert row below",icon:Rows,run:()=>performAction(editor,"table-row")},
