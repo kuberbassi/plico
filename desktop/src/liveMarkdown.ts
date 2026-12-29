@@ -185,7 +185,7 @@ export const LiveMarkdown = Extension.create({
 
           // Fast path: skip regex scans if the active text doesn't even contain markdown trigger chars.
           const textBefore = parent.textBetween(0, $from.parentOffset, "\n", "\ufffc");
-          const hasBlockTrigger = parent.type.name === "paragraph" && /^[\s#\-*+>\d\[`~_]/.test(parent.textContent);
+          const hasBlockTrigger = parent.type.name === "paragraph" && /^[\s#\-*+>\d\[`~_!]/.test(parent.textContent);
           const hasInlineTrigger = /[*_~`=\)]/.test(textBefore);
           if (!hasBlockTrigger && !hasInlineTrigger) return null;
 
@@ -251,6 +251,19 @@ export const LiveMarkdown = Extension.create({
             const orderedMatch = /^\d+\.\s/.exec(text);
             if (orderedMatch && schema.nodes.orderedList && schema.nodes.listItem) {
               return wrapList(newState, blockStart, parent, orderedMatch[0].length, schema.nodes.orderedList, schema.nodes.listItem);
+            }
+
+            // Callout: > ! or !>
+            const calloutMatch = /^(?:>\s*!|!>)\s/.exec(text);
+            if (calloutMatch && schema.nodes.callout) {
+              const prefixLen = calloutMatch[0].length;
+              const tr = newState.tr.setMeta(LIVE_MD_META, true);
+              const remaining = parent.content.cut(prefixLen);
+              const para = schema.nodes.paragraph.create(null, remaining);
+              const callout = schema.nodes.callout.create({ kind: "info" }, para);
+              tr.replaceWith(blockStart, blockStart + parent.nodeSize, callout);
+              tr.setSelection(TextSelection.near(tr.doc.resolve(blockStart + 2)));
+              return tr;
             }
 
             // Blockquote: >

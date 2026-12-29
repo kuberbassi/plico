@@ -51,7 +51,56 @@ fn client() -> Result<Client> {
         .build()?)
 }
 
-pub fn link_preview(args: &Value) -> Result<Value> {
+const MAX_EMBED_THUMB_BYTES: usize = 1536 * 1024;
+
+fn cache_thumbnail(store: &Store, http: &Client, image_url: &str) -> Option<String> {
+    let parsed = Url::parse(image_url).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if is_blocked_host(host) {
+        return None;
+    }
+    let mut resp = http.get(parsed.as_str()).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    if let Some(final_host) = resp.url().host_str() {
+        if is_blocked_host(final_host) {
+            return None;
+        }
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let ext = match content_type.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return None,
+    };
+    let mut buf = Vec::with_capacity(64 * 1024);
+    resp.by_ref()
+        .take((MAX_EMBED_THUMB_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.is_empty() || buf.len() > MAX_EMBED_THUMB_BYTES {
+        return None;
+    }
+    let saved = store.save_attachment_bytes(ext, &buf).ok()?;
+    Some(format!("attachment:{saved}"))
+}
+
+pub fn link_preview(store: &Store, args: &Value) -> Result<Value> {
     let raw_url = require(args, "url")?;
     let parsed = Url::parse(raw_url.trim()).map_err(|_| "Invalid URL")?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -91,11 +140,16 @@ pub fn link_preview(args: &Value) -> Result<Value> {
                         .unwrap_or("")
                         .to_owned();
                     if !title.is_empty() {
+                        let cached_image = if thumb.is_empty() {
+                            String::new()
+                        } else {
+                            cache_thumbnail(store, &http, &thumb).unwrap_or(thumb)
+                        };
                         return Ok(json!({
                             "url": clean_url,
                             "title": title,
                             "description": author,
-                            "image": thumb,
+                            "image": cached_image,
                             "site": "YouTube",
                         }));
                     }
@@ -131,6 +185,11 @@ pub fn link_preview(args: &Value) -> Result<Value> {
             (resolved.scheme() == "https").then(|| resolved.to_string())
         })
         .unwrap_or_default();
+    let image = if image.is_empty() {
+        String::new()
+    } else {
+        cache_thumbnail(store, &http, &image).unwrap_or(image)
+    };
     let site = extract_meta(&html, "og:site_name")
         .unwrap_or_else(|| host_clean.to_owned());
 

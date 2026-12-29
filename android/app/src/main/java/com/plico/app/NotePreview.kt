@@ -35,13 +35,50 @@ private val previewTask=Regex("^[-*+]\\s+\\[([ xX])]\\s*(.*)$")
 private val previewHeading=Regex("^(#{1,6})\\s+(.+)$")
 private val previewBullet=Regex("^[-*+]\\s+(.+)$")
 private val previewOrdered=Regex("^(\\d+[.)])\\s+(.+)$")
-private val inlineMark=Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\\*[^*]+\\*|_[^_]+_)")
+private val previewEmbed=Regex("^:::embed\\s+\\{([^}]*)}\\s*:::$")
+private val inlineMark=Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|==[^=]+==|`[^`]+`|\\*[^*]+\\*|_[^_]+_)")
+
+private fun shortUrlPreview(raw:String):String = runCatching {
+    val uri=android.net.Uri.parse(raw)
+    val host=(uri.host?:"").removePrefix("www.").lowercase()
+    val segs=uri.pathSegments.orEmpty().filter{it.isNotBlank()}
+    when {
+        host=="youtu.be"&&segs.isNotEmpty()->"YouTube · ${segs[0]}"
+        host.endsWith("youtube.com")->{
+            val v=uri.getQueryParameter("v")
+            val list=uri.getQueryParameter("list")
+            when {
+                !v.isNullOrBlank()&&!list.isNullOrBlank()->"YouTube · $v (playlist)"
+                !v.isNullOrBlank()->"YouTube · $v"
+                !list.isNullOrBlank()->"YouTube playlist"
+                else->"YouTube"
+            }
+        }
+        host=="github.com"&&segs.size>=2->"${segs[0]}/${segs[1]}"
+        host.isNotBlank()->{
+            val slug=segs.lastOrNull{it.length>3&&it.any(Char::isLetter)}
+                ?.replace(Regex("[-_]+")," ")?.trim()
+                ?.replaceFirstChar{it.uppercase()}
+            if(!slug.isNullOrBlank())"${slug.take(36)} · $host" else host
+        }
+        else->raw
+    }
+}.getOrDefault(raw)
 
 private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = buildList {
     var fenced=false
     for(raw in markdown.take(if(maxLines>4)8000 else 2400).lineSequence()){
         val line=raw.trim()
-        if(line.isBlank()||line.startsWith(":::")||line.matches(Regex("[-*_]{3,}")))continue
+        val embed=previewEmbed.matchEntire(line)
+        if(embed!=null){
+            val attrs=embed.groupValues[1]
+            val title=Regex("\\btitle=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
+            val url=Regex("\\burl=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
+            add(PreviewLine(title?.takeIf{it.isNotBlank()}?:url?.let(::shortUrlPreview)?:"Embedded link","text"))
+            if(size>=maxLines)break
+            continue
+        }
+        if(line.isBlank()||line.startsWith(":::")||line.matches(Regex("(?i)</?aside\\b[^>]*>"))||line.matches(Regex("[-*_]{3,}")))continue
         if(line.startsWith("\u0060\u0060\u0060")||line.startsWith("~~~")){fenced=!fenced;continue}
         val task=previewTask.matchEntire(line)
         val heading=previewHeading.matchEntire(line)
@@ -63,9 +100,11 @@ private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = bu
 
 private fun formatInlineMarkdown(raw:String, codeBg:androidx.compose.ui.graphics.Color?=null):AnnotatedString {
     val plain=raw
-        .replace(Regex("\\\\([*_~`\\[\\]])"),"$1")
+        .replace("&amp;","&")
+        .replace(Regex("\\\\([_*~`\\[\\]()#+\\-])"),"$1")
         .replace(Regex("!\\[([^]]*)]\\([^)]*\\)")){it.groupValues[1].ifBlank{"Image"}}
         .replace(Regex("\\[([^]]+)]\\([^)]*\\)"),"$1")
+        .replace(Regex("https?://[^\\s)]+")){shortUrlPreview(it.value)}
     return buildAnnotatedString{
         var cursor=0
         inlineMark.findAll(plain).forEach{match->
@@ -74,6 +113,7 @@ private fun formatInlineMarkdown(raw:String, codeBg:androidx.compose.ui.graphics
             when{
                 token.startsWith("**")||token.startsWith("__")->withStyle(SpanStyle(fontWeight=FontWeight.SemiBold)){append(token.substring(2,token.length-2))}
                 token.startsWith("~~")->withStyle(SpanStyle(textDecoration=TextDecoration.LineThrough)){append(token.substring(2,token.length-2))}
+                token.startsWith("==")->append(token.substring(2,token.length-2))
                 token.startsWith("`")->withStyle(SpanStyle(fontFamily=FontFamily.Monospace,background=codeBg?:androidx.compose.ui.graphics.Color.Transparent)){append(token.substring(1,token.length-1))}
                 else->withStyle(SpanStyle(fontStyle=FontStyle.Italic)){append(token.substring(1,token.length-1))}
             }
@@ -85,10 +125,10 @@ private fun formatInlineMarkdown(raw:String, codeBg:androidx.compose.ui.graphics
 
 @Composable
 internal fun NotePreview(markdown:String,modifier:Modifier=Modifier){
-    val lines=remember(markdown){parsePreview(markdown,4)}
+    val lines=remember(markdown){parsePreview(markdown,3)}
     val colors=MaterialTheme.colorScheme
-    Column(modifier,verticalArrangement=Arrangement.spacedBy(3.dp)){
-        if(lines.isEmpty())Text("Empty note",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+    Column(modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)){
+        if(lines.isEmpty())Text("Empty note",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
         lines.forEach{line->
             val text=remember(line){formatInlineMarkdown(line.text)}
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){

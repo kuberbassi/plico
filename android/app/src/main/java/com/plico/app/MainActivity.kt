@@ -383,6 +383,10 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
     BackHandler(drawerOpen){drawerOpen=false}
     Box(Modifier.fillMaxSize()) {
         PlicoGrainBackdrop(isDark)
+        // Match status bar and navigation bar strips cleanly to the open full-screen note surface.
+        AnimatedVisibility(visible=item!=null,enter=fadeIn(tween(180)),exit=fadeOut(tween(140)),modifier=Modifier.fillMaxSize()){
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+        }
         Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Color.Transparent,contentColor=MaterialTheme.colorScheme.onSurface){ padding ->
             SharedTransitionLayout(Modifier.padding(padding).consumeWindowInsets(padding).displayCutoutPadding().imePadding().fillMaxSize()) {
                 val sharedScope = this
@@ -985,19 +989,19 @@ internal fun noteExcerpt(body:String):String = body
 private fun NoteCard(item:Item,onOpen:()->Unit,modifier:Modifier=Modifier,options:@Composable ()->Unit){
     val interactions=remember{MutableInteractionSource()}
     val shape=PlicoSquircle(PlicoMotion.CardRadius)
-    Column(modifier.fillMaxWidth().height(172.dp).tactilePress(interactions)
+    Column(modifier.fillMaxWidth().height(180.dp).tactilePress(interactions)
         .plicoCardSurface(shape)
         .clickable(interactions,indication=null,role=Role.Button,onClick=onOpen)
-        .padding(start=15.dp,end=8.dp,top=14.dp,bottom=5.dp)){
+        .padding(start=15.dp,end=10.dp,top=14.dp,bottom=6.dp)){
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Box(Modifier.size(30.dp).clip(PlicoSquircle(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
                 PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(16.dp))
             }
-            Text(item.displayTitle,Modifier.weight(1f),fontFamily=PlicoDisplayFont,fontSize=16.5.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(item.displayTitle,Modifier.weight(1f),fontFamily=PlicoDisplayFont,fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
             if(item.favorite)PhIcon(R.drawable.ph_star_fill,"Favourite",modifier=Modifier.size(16.dp),tint=Color(0xFFD99B43))
         }
         Spacer(Modifier.height(8.dp))
-        NotePreview(item.body,Modifier.weight(1f))
+        NotePreview(item.body,Modifier.weight(1f).clip(RoundedCornerShape(4.dp)))
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             val metaText=remember(item.updated,item.trashedAt){
                 if(item.trashedAt!=null)"${((item.trashedAt!!+15L*86400000-System.currentTimeMillis()+86399999)/86400000).coerceAtLeast(0)} days left"
@@ -1134,7 +1138,7 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
         if(item.kind!="folder"){
             Row(Modifier.padding(start=24.dp,end=24.dp,top=10.dp,bottom=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(
-                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created)),
+                    "Created "+DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.created)),
                     style=MaterialTheme.typography.labelSmall,
                     color=MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier=Modifier.clip(RoundedCornerShape(50)).clickable{
@@ -1145,6 +1149,8 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
                         },cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH)).show()
                     }.padding(horizontal=6.dp,vertical=3.dp),
                 )
+                Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant,RoundedCornerShape(2.dp)))
+                Text("Updated "+DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.updated)),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant,RoundedCornerShape(2.dp)))
                 Text(if(busy)"Reformatting…" else "Saved locally",Modifier.weight(1f),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(item.reminder!=null)MotionIconButton(onClick=onReminder){PhIcon(R.drawable.ph_bell_fill,"Reminder scheduled")}

@@ -14,7 +14,7 @@ import {
   Archive as ArchiveBox, ArrowLeft, Bell, BookOpenText, CaretDown, CaretRight,
   CheckSquare, Clock, DotsThree, DownloadSimple, FileText, Folder,
   FolderPlus, Gear, ListChecks, MagnifyingGlass, Plus, SidebarSimple, Star, TextAlignLeft,
-  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Sun, Moon,
+  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Sun, Moon, SquaresFour, Rows,
 } from "@phosphor-icons/react";
 import type { EditorServices } from "./RichEditor";
 const RichEditor = lazy(() => import("./RichEditor").then(module => ({ default: module.RichEditor })));
@@ -84,6 +84,13 @@ function App() {
   const [context, setContext] = useState<{ x: number; y: number; actions: ContextAction[] } | null>(null);
   const [notice, setNotice] = useState("");
   const [showNav, setShowNav] = useState(() => localStorage.getItem("plico-rail") !== "compact");
+  const [notesLayout, setNotesLayout] = useState<"grid" | "list">(() => (localStorage.getItem("plico-notes-layout") === "list" ? "list" : "grid"));
+  const [sortBy, setSortBy] = useState<"created" | "updated" | "title">(() => {
+    const saved = localStorage.getItem("plico-notes-sort");
+    return saved === "updated" || saved === "title" ? saved : "created";
+  });
+  const setLayoutMode = (next: "grid" | "list") => { setNotesLayout(next); localStorage.setItem("plico-notes-layout", next); };
+  const setSortMode = (next: "created" | "updated" | "title") => { setSortBy(next); localStorage.setItem("plico-notes-sort", next); };
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("plico-theme");
     return saved === "light" || saved === "dark" ? saved : "system";
@@ -403,8 +410,13 @@ function App() {
           })
       )
         .slice()
-        .sort((a, b) => (view === "recent" ? (b.openedAt ?? 0) - (a.openedAt ?? 0) : b.createdAt - a.createdAt || b.id.localeCompare(a.id))),
-    [query, results, view, items, currentFolder],
+        .sort((a, b) => {
+          if (view === "recent") return (b.openedAt ?? 0) - (a.openedAt ?? 0);
+          if (sortBy === "updated") return b.updatedAt - a.updatedAt || b.id.localeCompare(a.id);
+          if (sortBy === "title") return titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base" }) || b.createdAt - a.createdAt;
+          return b.createdAt - a.createdAt || b.id.localeCompare(a.id);
+        }),
+    [query, results, view, items, currentFolder, sortBy],
   );
   const viewLabel = query.trim() ? "Search results" : currentFolder ? titleOf(currentFolder) : nav.find(entry => entry.id === view)?.label ?? "All items";
 
@@ -614,11 +626,11 @@ function App() {
                   {activeItem.kind !== "folder" && (
                     <>
                       <div className="document-meta">
-                        <label className="meta-date-picker" title="Change note date">
-                          <span>{dateLabel(activeItem.createdAt)}</span>
+                        <label className="meta-date-picker" title="Change created date">
+                          <span>Created {dateLabel(activeItem.createdAt)}</span>
                           <input
                             type="date"
-                            aria-label="Change date"
+                            aria-label="Change created date"
                             value={(() => {
                               const d = new Date(activeItem.createdAt);
                               return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -634,6 +646,8 @@ function App() {
                             }}
                           />
                         </label>
+                        <span className="meta-dot" />
+                        <span>Updated {dateLabel(activeItem.updatedAt)}</span>
                         <span className="meta-dot" />
                         <span>Saved locally</span>
                         {activeItem.reminderAt && (
@@ -662,12 +676,27 @@ function App() {
                       <h1>{viewLabel}</h1>
                       <p>{grouped ? `${countLabel(notes.length, "note")}, ${countLabel(todos.length, "todo")}` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`}</p>
                     </div>
-                    {canAdd && <button className="primary" onClick={add}><Plus size={18} /> Add</button>}
-                    {view === "bin" && binCount > 0 && (
-                      <button className="primary danger-fill" onClick={() => setModal({ kind: "empty_bin" })}>
-                        <Trash size={17} /> Empty bin
-                      </button>
-                    )}
+                    <div className="page-controls">
+                      {view !== "bin" && view !== "todos" && (
+                        <>
+                          <select className="sort-select" aria-label="Sort items" value={sortBy} onChange={e => setSortMode(e.target.value as "created" | "updated" | "title")}>
+                            <option value="created">Date created</option>
+                            <option value="updated">Last edited</option>
+                            <option value="title">Title</option>
+                          </select>
+                          <div className="layout-toggle" role="group" aria-label="Notes layout">
+                            <button type="button" className={notesLayout === "grid" ? "active" : ""} title="Grid view" aria-label="Grid view" aria-pressed={notesLayout === "grid"} onClick={() => setLayoutMode("grid")}><SquaresFour size={16} /></button>
+                            <button type="button" className={notesLayout === "list" ? "active" : ""} title="List view" aria-label="List view" aria-pressed={notesLayout === "list"} onClick={() => setLayoutMode("list")}><Rows size={16} /></button>
+                          </div>
+                        </>
+                      )}
+                      {canAdd && <button className="primary" onClick={add}><Plus size={18} /> Add</button>}
+                      {view === "bin" && binCount > 0 && (
+                        <button className="primary danger-fill" onClick={() => setModal({ kind: "empty_bin" })}>
+                          <Trash size={17} /> Empty bin
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {currentFolder && (
@@ -689,7 +718,7 @@ function App() {
                           <small>{notes.length}</small>
                           {canAdd && <button className="icon small" aria-label="Add note" title="Add note" onClick={() => void create("note")}><Plus size={18} /></button>}
                         </div>
-                        <div className="notes-grid">{notes.map(renderItem)}</div>
+                        <div className={notesLayout === "grid" ? "notes-grid" : "notes-list"}>{notes.map(renderItem)}</div>
                         {notes.length === 0 && (
                           <button className="empty-card" disabled={!canAdd} onClick={() => void create("note")}>
                             <FileText size={25} weight="duotone" />
@@ -722,7 +751,7 @@ function App() {
                       </section>
                     </div>
                   ) : (
-                    <div className={visible.length > 0 && visible.every(item => item.kind === "note") && view !== "todos" ? "notes-grid" : "item-stack"}>
+                    <div className={visible.length > 0 && visible.every(item => item.kind === "note") && view !== "todos" ? (notesLayout === "grid" ? "notes-grid" : "notes-list") : "item-stack"}>
                       {visible.map(renderItem)}
                       {visible.length === 0 && query && <p className="empty-copy">No matching items</p>}
                       {visible.length === 0 && view === "archive" && <p className="empty-copy">Your archive is empty</p>}

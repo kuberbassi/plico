@@ -644,6 +644,21 @@ impl Store {
         Ok(name)
     }
 
+    pub(crate) fn save_attachment_bytes(&self, extension: &str, data: &[u8]) -> Result<String> {
+        let ext = extension.to_ascii_lowercase();
+        let ext = if !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+            ext
+        } else {
+            "bin".into()
+        };
+        if data.len() > MAX_ATTACHMENT_BYTES {
+            return Err("Attachment exceeds 10 MB limit".into());
+        }
+        let name = format!("{}.{}", Uuid::new_v4(), ext);
+        write_atomic(&self.root.join("attachments").join(&name), data)?;
+        Ok(name)
+    }
+
     fn save_attachment(&self, args: &Value) -> Result<String> {
         let original = require(args, "name")?;
         let extension = original
@@ -651,19 +666,8 @@ impl Store {
             .next()
             .unwrap_or("bin")
             .to_ascii_lowercase();
-        let extension =
-            if extension.len() <= 8 && extension.chars().all(|c| c.is_ascii_alphanumeric()) {
-                extension
-            } else {
-                "bin".into()
-            };
-        let name = format!("{}.{}", Uuid::new_v4(), extension);
         let data = STANDARD.decode(require(args, "data")?)?;
-        if data.len() > MAX_ATTACHMENT_BYTES {
-            return Err("Attachment exceeds 10 MB limit".into());
-        }
-        write_atomic(&self.root.join("attachments").join(&name), &data)?;
-        Ok(name)
+        self.save_attachment_bytes(&extension, &data)
     }
 
     pub(crate) fn snapshot(&self) -> Result<Snapshot> {
@@ -1120,7 +1124,7 @@ impl Store {
                 Ok(json!(true))
             }
             "gemini" => online::gemini(self, args),
-            "link_preview" => online::link_preview(args),
+            "link_preview" => online::link_preview(self, args),
             "drive_config" => online::configure(self, args),
             "drive_connect" => online::connect(self, args),
             "drive_exchange" => online::exchange(self, args),

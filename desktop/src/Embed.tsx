@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Node, createAtomBlockMarkdownSpec, mergeAttributes } from "@tiptap/core";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
-import { ArrowSquareOut, ArrowClockwise, PencilSimple, Play, Trash } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowClockwise, PencilSimple, Play, Trash, LinkSimple } from "@phosphor-icons/react";
 import { detectLinkSite, isSingleHttpUrl, linkSiteLabel, prettyLinkLabel, shortHost } from "./smartLinks";
 
 export type LinkPreviewData = {
@@ -68,9 +68,15 @@ function youtubeVideoId(href: string): string | null {
 type EmbedOptions = {
   openLink?: (href: string, label?: string) => void | Promise<void>;
   fetchPreview?: (url: string) => Promise<LinkPreviewData>;
+  readAttachment?: (name: string) => Promise<string>;
 };
 
-function EmbedView({ node, updateAttributes, deleteNode, extension, selected }: NodeViewProps) {
+function thumbMime(name: string): string {
+  const ext = name.split(".").pop()?.toLowerCase();
+  return ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : "image/jpeg";
+}
+
+function EmbedView({ node, updateAttributes, deleteNode, extension, selected, editor, getPos }: NodeViewProps) {
   const opts = extension.options as EmbedOptions;
   const url = String(node.attrs.url ?? "").trim();
   const title = String(node.attrs.title ?? "").trim();
@@ -84,10 +90,33 @@ function EmbedView({ node, updateAttributes, deleteNode, extension, selected }: 
   const [offlineNote, setOfflineNote] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [resolvedImage, setResolvedImage] = useState(image.startsWith("attachment:") ? "" : image);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [image]);
+    let live = true;
+    if (image.startsWith("attachment:")) {
+      const name = image.slice("attachment:".length);
+      setResolvedImage("");
+      opts.readAttachment?.(name)
+        .then((data) => { if (live) setResolvedImage(`data:${thumbMime(name)};base64,${data}`); })
+        .catch(() => { if (live) setImgFailed(true); });
+    } else {
+      setResolvedImage(image);
+    }
+    return () => { live = false; };
+  }, [image, opts]);
+
+  const turnIntoLink = () => {
+    const pos = typeof getPos === "function" ? getPos() : undefined;
+    if (typeof pos !== "number") return;
+    const label = title || prettyLinkLabel(url);
+    const linkMark = editor.schema.marks.link?.create({ href: url });
+    const textNode = linkMark ? editor.schema.text(label, [linkMark]) : editor.schema.text(label);
+    const para = editor.schema.nodes.paragraph.create(null, textNode);
+    editor.view.dispatch(editor.state.tr.replaceWith(pos, pos + node.nodeSize, para));
+    editor.commands.focus();
+  };
 
   const fetchMeta = async (targetUrl: string) => {
     const clean = targetUrl.trim();
@@ -206,7 +235,7 @@ function EmbedView({ node, updateAttributes, deleteNode, extension, selected }: 
   const displayTitle = title || prettyLinkLabel(url);
   const displaySite = siteAttr || linkSiteLabel(site);
   const host = shortHost(url);
-  const showImage = Boolean(image) && !imgFailed;
+  const showImage = Boolean(resolvedImage) && !imgFailed;
 
   return (
     <NodeViewWrapper className={`embed-card ${selected ? "embed-selected" : ""}`} contentEditable={false}>
@@ -239,7 +268,7 @@ function EmbedView({ node, updateAttributes, deleteNode, extension, selected }: 
         >
           {showImage ? (
             <div className="embed-thumb">
-              <img src={image} alt="" loading="lazy" onError={() => setImgFailed(true)} />
+              <img src={resolvedImage} alt="" loading="lazy" onError={() => setImgFailed(true)} />
               {ytId && (
                 <span className="embed-play" aria-label="Play video">
                   <Play size={18} weight="fill" />
@@ -273,6 +302,9 @@ function EmbedView({ node, updateAttributes, deleteNode, extension, selected }: 
         <button type="button" title="Open link" aria-label="Open link" onClick={() => void opts.openLink?.(url, displayTitle)}>
           <ArrowSquareOut size={14} />
         </button>
+        <button type="button" title="Turn into inline link" aria-label="Turn into inline link" onClick={turnIntoLink}>
+          <LinkSimple size={14} />
+        </button>
         <button type="button" title="Refresh preview" aria-label="Refresh preview" disabled={loading} onClick={() => void fetchMeta(url)}>
           <ArrowClockwise size={14} className={loading ? "embed-spin" : ""} />
         </button>
@@ -297,6 +329,7 @@ export const Embed = Node.create<EmbedOptions>({
     return {
       openLink: undefined,
       fetchPreview: undefined,
+      readAttachment: undefined,
     };
   },
   addAttributes() {
