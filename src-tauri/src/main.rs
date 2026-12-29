@@ -322,8 +322,16 @@ fn show_main(app: &AppHandle) {
         return;
     };
     state.generation.fetch_add(1, Ordering::SeqCst);
+    // Instant fast path: window stays hidden & warm after closing to tray.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit("workspace-changed", ());
+        return;
+    }
     let app = app.clone();
-    // WebView2 window creation must occur away from synchronous event handlers.
+    // Cold creation (e.g. first open after --background startup) runs off event handlers.
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let Ok(_guard) = state.window_gate.lock() else {
@@ -807,6 +815,19 @@ fn main() {
                 api.prevent_close();
                 let state = window.state::<AppState>();
                 let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                if let (Ok(position), Ok(size), Ok(maximized)) = (
+                    window.outer_position(),
+                    window.inner_size(),
+                    window.is_maximized(),
+                ) {
+                    if let Ok(mut geometry) = state.geometry.lock() {
+                        *geometry = Some(WindowGeometry {
+                            position,
+                            size,
+                            maximized,
+                        });
+                    }
+                }
                 let _ = window.hide();
                 let _ = window.emit("workspace-backgrounded", generation);
             }

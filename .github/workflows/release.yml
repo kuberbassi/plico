@@ -243,12 +243,25 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Verify Google Drive OAuth secrets are configured
+        env:
+          PLICO_GOOGLE_CLIENT_ID: ${{ secrets.PLICO_GOOGLE_CLIENT_ID }}
+          PLICO_GOOGLE_CLIENT_SECRET: ${{ secrets.PLICO_GOOGLE_CLIENT_SECRET }}
+        shell: bash
+        run: |
+          if [[ -z "$PLICO_GOOGLE_CLIENT_ID" || -z "$PLICO_GOOGLE_CLIENT_SECRET" ]]; then
+            echo "Configure PLICO_GOOGLE_CLIENT_ID and PLICO_GOOGLE_CLIENT_SECRET repository secrets before releasing." >&2
+            exit 1
+          fi
+
       - name: Build signed release APK
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLICO_GOOGLE_CLIENT_ID: ${{ secrets.PLICO_GOOGLE_CLIENT_ID }}
+          PLICO_GOOGLE_CLIENT_SECRET: ${{ secrets.PLICO_GOOGLE_CLIENT_SECRET }}
         run: |
           cd android
           chmod +x gradlew
