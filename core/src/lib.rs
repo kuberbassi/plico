@@ -1614,14 +1614,13 @@ mod tests {
     fn sync_snapshot_propagates_gemini_key_and_removal_while_backups_exclude_it() {
         let dir = std::env::temp_dir().join(format!("plico-gemini-sync-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let mut a = Store::open(&dir.join("a")).unwrap();
         let mut b = Store::open(&dir.join("b")).unwrap();
         dispatch(
             &dir.join("a"),
             &json!({"op":"gemini_config","args":{"key":"AIzaTESTSYNC12345","model":"gemini-3.1-flash-lite"}}).to_string(),
         );
-        // Refresh store handle reading latest SQLite state.
-        a = Store::open(&dir.join("a")).unwrap();
+        // Open store handle reading latest SQLite state.
+        let a = Store::open(&dir.join("a")).unwrap();
         let sync_a = a.sync_snapshot().unwrap();
         assert!(sync_a.sync_gemini.is_some());
         b.merge(sync_a).unwrap();
@@ -1630,6 +1629,7 @@ mod tests {
         // Manual backup must still strictly exclude gemini_key.
         let backup_json = a.export_backup().unwrap();
         assert!(!backup_json.contains("AIzaTESTSYNC12345"));
+        drop(a);
 
         // Removing key on A propagates to B on next sync.
         std::thread::sleep(Duration::from_millis(5));
@@ -1637,7 +1637,7 @@ mod tests {
             &dir.join("a"),
             &json!({"op":"gemini_config","args":{"key":""}}).to_string(),
         );
-        a = Store::open(&dir.join("a")).unwrap();
+        let a = Store::open(&dir.join("a")).unwrap();
         b.merge(a.sync_snapshot().unwrap()).unwrap();
         assert_eq!(b.setting("gemini_key").unwrap().as_deref(), Some(""));
         drop(a);

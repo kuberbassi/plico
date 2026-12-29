@@ -880,11 +880,11 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       ><DotsSixVertical size={19}/></button>
     </div>,document.body)}
     {editor&&tableTools&&!selection&&!link&&!slash&&!context&&createPortal(<div className="table-tools" role="toolbar" aria-label="Table tools" style={{left:tableTools.left,top:tableTools.top}} onMouseDown={event=>event.preventDefault()}>
-      <button title="Insert row above current row" onClick={()=>performAction(editor,"table-row-before")}><Rows size={15}/><span>↑</span></button>
-      <button title="Insert row below current row" onClick={()=>performAction(editor,"table-row")}><Rows size={15}/><span>↓</span></button>
-      <button title="Insert column left of current column" onClick={()=>performAction(editor,"table-column-before")}><Columns size={15}/><span>←</span></button>
-      <button title="Insert column right of current column" onClick={()=>performAction(editor,"table-column")}><Columns size={15}/><span>→</span></button>
-      <button title="Toggle header row" onClick={()=>editor.chain().focus().toggleHeaderRow().run()}><TableIcon size={15}/></button>
+      <button aria-label="Insert row above" title="Insert row above current row" onClick={()=>performAction(editor,"table-row-before")}><Rows size={15}/><span>↑</span></button>
+      <button aria-label="Insert row below" title="Insert row below current row" onClick={()=>performAction(editor,"table-row")}><Rows size={15}/><span>↓</span></button>
+      <button aria-label="Insert column left" title="Insert column left of current column" onClick={()=>performAction(editor,"table-column-before")}><Columns size={15}/><span>←</span></button>
+      <button aria-label="Insert column right" title="Insert column right of current column" onClick={()=>performAction(editor,"table-column")}><Columns size={15}/><span>→</span></button>
+      <button aria-label="Toggle header row" title="Toggle header row" onClick={()=>editor.chain().focus().toggleHeaderRow().run()}><TableIcon size={15}/></button>
       <button aria-label="Table options" title="Table options" onClick={event=>setContext({x:event.clientX,y:event.clientY,actions:[
         {label:"Toggle header row",icon:TableIcon,run:()=>editor.chain().focus().toggleHeaderRow().run()},
         {label:"Move row up",icon:ArrowUp,divider:true,run:()=>moveTableRow(editor,-1)},

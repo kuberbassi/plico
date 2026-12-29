@@ -132,7 +132,7 @@ export function DateTimeField({value,onChange,label,optional=false}:{value:strin
       </div>
       <div className="calendar-time"><Clock size={20}/><span>Time</span><input aria-label="Hour (24-hour)" inputMode="numeric" maxLength={2} value={hour} onChange={event=>setHour(event.target.value.replace(/\D/g,""))} onBlur={()=>{if(hour&&Number(hour)<24)setHour(pad(Number(hour)));}}/><b>:</b><input aria-label="Minute" inputMode="numeric" maxLength={2} value={minute} onChange={event=>setMinute(event.target.value.replace(/\D/g,""))} onBlur={()=>{if(minute&&Number(minute)<60)setMinute(pad(Number(minute)));}}/><small>24h</small></div>
       <div className="calendar-footer">
-        {optional&&<button type="button" className="icon small" title="Clear date" onClick={()=>{onChange("");setAnchor(null);}}><X size={18}/></button>}
+        {optional&&<button type="button" className="icon small" aria-label="Clear date" title="Clear date" onClick={()=>{onChange("");setAnchor(null);}}><X size={18}/></button>}
         <button type="button" className="text-button" onClick={()=>{const now=new Date();setDraft(now);setMonth(new Date(now.getFullYear(),now.getMonth(),1));}}>Today</button>
         <button type="button" className="primary" disabled={!timeValid} onClick={()=>{const selected=new Date(draft);selected.setHours(Number(hour),Number(minute),0,0);onChange(format(selected));setAnchor(null);}}>Apply</button>
       </div>

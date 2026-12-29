@@ -556,9 +556,9 @@ function App() {
           onChange={event => update(item.id, { title: event.target.value })}
           onKeyDown={event => { if (event.key === "Enter" && item.title.trim() && !item.archived && !query) { event.preventDefault(); void create("todo", "", item.folderId); } }}
         />
-        {item.reminderAt && <button className="icon row-action" title="Reminder" onClick={() => setModal({ kind: "reminder", id: item.id })}><Bell size={18} weight="fill" /></button>}
+        {item.reminderAt && <button className="icon row-action" aria-label="Edit reminder" title="Reminder" onClick={() => setModal({ kind: "reminder", id: item.id })}><Bell size={18} weight="fill" /></button>}
         {item.favorite && <Star size={16} weight="fill" className="row-star" />}
-        {!!item.body.trim() && <button className="icon row-action" title="Open todo details" onClick={() => select(item)}><FileText size={18} /></button>}
+        {!!item.body.trim() && <button className="icon row-action" aria-label="Open todo details" title="Open todo details" onClick={() => select(item)}><FileText size={18} /></button>}
         <button className="icon todo-delete" aria-label={`Delete ${titleOf(item)}`} title="Delete todo" onClick={() => { update(item.id, { deleted: true }); setNotice("Todo deleted"); }}><Trash size={18} /></button>
         <button className="icon row-options" aria-label="Todo options" onClick={event => openMenu("item", event, item.id)}><DotsThree size={23} /></button>
       </motion.div>
@@ -627,7 +627,7 @@ function App() {
             </nav>
             <div className="folder-heading">
               <span>Folders</span>
-              <button className="icon small" title="New folder" onClick={() => setModal({ kind: "folder" })}><FolderPlus size={17} /></button>
+              <button className="icon small" aria-label="New folder" title="New folder" onClick={() => setModal({ kind: "folder" })}><FolderPlus size={17} /></button>
             </div>
             <div className="folder-tree">{renderFolders(null)}</div>
             <div className="sidebar-bottom">
@@ -657,25 +657,25 @@ function App() {
                 {activeItem && (
                   <>
                     {activeItem.kind !== "folder" && (
-                      <button className="icon" title="Reformat" disabled={aiBusy === activeItem.id} onClick={event => openMenu("ai", event, activeItem.id)}>
+                      <button className="icon" aria-label="AI formatting and clean-up" title="Reformat" disabled={aiBusy === activeItem.id} onClick={event => openMenu("ai", event, activeItem.id)}>
                         <TextAlignLeft size={21} />
                       </button>
                     )}
                     {activeItem.kind === "todo" && (
-                      <button className="icon" title="Set reminder" onClick={() => setModal({ kind: "reminder", id: activeItem.id })}>
+                      <button className="icon" aria-label="Set reminder" title="Set reminder" onClick={() => setModal({ kind: "reminder", id: activeItem.id })}>
                         <Bell size={20} weight={activeItem.reminderAt ? "fill" : "regular"} />
                       </button>
                     )}
-                    <button className="icon" title="Favourite" aria-pressed={activeItem.favorite} onClick={() => update(activeItem.id, { favorite: !activeItem.favorite })}>
+                    <button className="icon" aria-label={activeItem.favorite ? "Remove from favourites" : "Add to favourites"} title="Favourite" aria-pressed={activeItem.favorite} onClick={() => update(activeItem.id, { favorite: !activeItem.favorite })}>
                       <Star size={20} weight={activeItem.favorite ? "fill" : "regular"} />
                     </button>
-                    <button className="icon" title="More actions" onClick={event => openMenu("item", event, activeItem.id)}>
+                    <button className="icon" aria-label="More actions" title="More actions" onClick={event => openMenu("item", event, activeItem.id)}>
                       <DotsThree size={23} />
                     </button>
                   </>
                 )}
                 {!activeItem && currentFolder && (
-                  <button className="icon" title="Folder options" onClick={event => openMenu("item", event, currentFolder.id)}>
+                  <button className="icon" aria-label="Folder options" title="Folder options" onClick={event => openMenu("item", event, currentFolder.id)}>
                     <DotsThree size={23} />
                   </button>
                 )}

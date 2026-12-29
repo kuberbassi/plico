@@ -301,7 +301,7 @@ fn extract_urls(text: &str) -> Vec<String> {
         while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")).or_else(|| rest.find("mailto:")) {
             let slice = &rest[pos..];
             let end = slice
-                .find(|c: char| matches!(c, ')' | ']' | '}' | '>' | '"' | '\'' | ' ' | '\t'))
+                .find([')', ']', '}', '>', '"', '\'', ' ', '\t'])
                 .unwrap_or(slice.len());
             let clean = trim_url_trailing(&slice[..end]);
             if clean.len() > 8 && seen.insert(clean.clone()) {
