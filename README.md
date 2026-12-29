@@ -73,11 +73,11 @@ flowchart LR
 ## Project Layout
 
 ```text
-core/                 Shared Rust + SQLite core (plico-core)
+core/                 Shared Rust + SQLite core (plico-core, sync, SHA-256 gzip backups)
 src-tauri/            Windows Tauri 2.13 shell, tray lifecycle, updater, external URL guard
-desktop/              React 19 + Tiptap 3 + Vite 7 frontend (also bundled into Android)
-android/              Kotlin + Jetpack Compose app, JNI wrapper, WorkManager sync & updater
-website/              Landing page (https://plico.kuberbassi.com) & SEO/LLM files
+desktop/              React 19 + Tiptap 3 + live Markdown + Vite 7 frontend (shared with Android)
+android/              Kotlin + Jetpack Compose app, onboarding, JNI wrapper, sync & updater
+website/              Landing page (https://plico.kuberbassi.com), /privacy/, /terms/, SEO/LLM files
 scripts/release/      SemVer bump, multi-manifest stamper, Ed25519 checksum signer
 keys/                 Public Ed25519 verification key (private key stored outside git)
 .github/workflows/    CI (quality.yml) and automated release pipeline (release.yml)

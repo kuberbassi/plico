@@ -15,10 +15,11 @@
 
 ## Core Capabilities
 - **Shared Rust + SQLite Core (`plico-core`)**: Fast local storage and consistent merge/reminder logic shared across Windows (Tauri 2.13) and Android (Kotlin + Jetpack Compose via JNI). No mandatory account or hosted backend.
-- **Rich Block Editor**: Powered by Tiptap 3 with slash commands, callouts, quotes, headings, toggles, tables, code blocks, checklists, and attachments.
+- **Rich Block Editor & Live Markdown**: Powered by Tiptap 3 with Notion-style live Markdown auto-formatting (`###`, `**bold**`, `- [ ]`), slash commands, callouts, quotes, headings, toggles, tables, code blocks, checklists, and attachments — consistent across desktop and Android.
 - **Todos & Reminders**: Newest-first task list, custom reminders, repeating schedules, Windows tray toast scheduler, and Android exact alarms.
 - **Organization**: Nested folders, favourites, recent notes, archive, 15-day recoverable note bin, and instant offline search.
-- **Optional Private Google Drive Sync**: Two-way field-level merge inside the user's hidden Google Drive `appDataFolder` (`drive.appdata` scope) with tombstone handling to prevent deleted items from resurfacing.
+- **Optional Private Google Drive Sync & Verified Backups**: Two-way field-level merge inside the user's hidden Google Drive `appDataFolder` (`drive.appdata` scope) with tombstone handling, plus SHA-256 verified JSON and gzip-compressed backup export/import (secrets excluded).
+- **Android Onboarding & 120Hz Polish**: Clean first-run onboarding screen and warm Material 3 Expressive Compose editor with 120Hz support.
 - **Optional BYOK Gemini Formatting**: Add your own Gemini API key to reformat or restructure notes; local Markdown cleanup works completely offline.
 - **Verified Auto-Updaters**: Windows NSIS (`/S /UPDATE /R`) and Android `PackageInstaller` updaters verify Ed25519 signatures over `checksums-sha256.txt` and SHA-256 digests before installing.
 

@@ -20,12 +20,13 @@ Plico is a minimal, offline-first personal workspace for notes and todos availab
 
 ## Features
 
-1. **Rich Block Editor**: Slash commands, headings, paragraphs, bold/italic, quotes, callouts, toggles (`details`), tables, code blocks, task checklists, inline images, and file attachments.
+1. **Rich Block Editor & Live Markdown**: Notion-style live Markdown auto-formatting (`###`, `**bold**`, `- [ ]`, code, strikethrough), slash commands, headings, paragraphs, quotes, callouts, toggles (`details`), tables, code blocks, task checklists, inline images, and file attachments — zero raw syntax on both Windows and Android.
 2. **Todos & Repeating Reminders**: Newest-first task view, one-click completion, quick delete, custom reminder timestamps, repeat intervals (hourly, daily, weekly, monthly, or custom minutes), and optional end dates.
 3. **Folders & Lifecycle**: Nested folders with persistent ordering, favourites, recent view, archive, and a 15-day note bin with automatic purge.
 4. **Offline Search**: Instant local SQLite search across notes and todos (`Ctrl+K` / `Cmd+K` on Windows).
-5. **Private Google Drive Sync (Optional)**: Uses the narrow `https://www.googleapis.com/auth/drive.appdata` scope so only Plico's hidden app data folder is accessible. Independent field edits merge; concurrent changes to the same field resolve by latest revision; deleted items persist as tombstones.
-6. **Optional Gemini Formatting (BYOK)**: Users can add their own Gemini API key in Settings to reformat/restructure text on demand. No note content leaves the device unless requested.
+5. **Private Google Drive Sync & Verified Backups**: Uses the narrow `https://www.googleapis.com/auth/drive.appdata` scope so only Plico's hidden app data folder is accessible. Independent field edits merge; concurrent changes to the same field resolve by latest revision; deleted items persist as tombstones. Also supports local export/import of SHA-256 verified JSON and gzip-compressed backups (secrets are never included).
+6. **Android Onboarding & Smooth UI**: Guided first-run onboarding, adaptive monochrome icons, bundled Bricolage Grotesque + DM Sans fonts, and 120Hz Compose rendering.
+7. **Optional Gemini Formatting (BYOK)**: Users can add their own Gemini API key in Settings to reformat/restructure text on demand. No note content leaves the device unless requested.
 
 ## Release Security & Auto-Updates
 
