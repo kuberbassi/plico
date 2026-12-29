@@ -1,0 +1,9 @@
+﻿Plico Android motion and design references
+
+GoodNotesCompose — xephosbot (MIT), commit 1788746
+https://github.com/xephosbot/GoodNotesCompose
+Shared-bounds corner morph and midpoint-based folder drag interaction adapted to Plico's own data model.
+
+Iris UI Kit — Markus-Q (Apache-2.0), commit 6eecaf8
+https://github.com/Markus-Q/ColorOS-17-Jetpack-Compose
+Continuous corner geometry adapted from IrisShapes.kt; PlicoMotion.kt contains the modified implementation.

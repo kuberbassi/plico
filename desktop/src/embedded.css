@@ -1,0 +1,22 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui,sans-serif;
+  --page: #faf9f6;
+  --popover: #ffffff;
+  --raised: #eeedf1;
+  --selected: #e3e8fb;
+  --ink: #292b32;
+  --secondary: #565b68;
+  --muted: #777b85;
+  --accent: #3d58be;
+  --line: #e0dedb;
+  background: var(--page);
+  color: var(--ink);
+}
+:root.dark { color-scheme: dark; --page:#1b1c22; --popover:#292b35; --raised:#30323d; --selected:#353d59; --ink:#edeef3; --secondary:#b9bbc7; --muted:#9498aa; --accent:#aab8ff; --line:#363843; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 4px 20px 24px; }
+:root.native-toolbar body { padding-bottom: 92px; }
+button,input { font: inherit; }
+button { color: inherit; }
+.document-content { min-height: 180px; }

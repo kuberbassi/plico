@@ -1,0 +1,15 @@
+/target/
+/desktop/node_modules/
+/desktop/dist/
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/**/build/
+/android/app/src/main/jniLibs/
+*.keystore
+.env
+.env.*
+/.test-avd/
+/android-emulator*.log
+/android-test*.log
+/.smoke-data/

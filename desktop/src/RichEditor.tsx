@@ -1,0 +1,440 @@
+import {createPortal} from "react-dom";
+import {useCallback, useEffect, useRef, useState} from "react";
+import {Editor, EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps} from "@tiptap/react";
+import Highlight from "@tiptap/extension-highlight";
+import {Callout,calloutKinds} from "./Callout";
+import {ContextMenu, pasteFromClipboard, type ContextAction} from "./ContextMenu";
+import StarterKit from "@tiptap/starter-kit";
+import {Markdown} from "@tiptap/markdown";
+import TaskList from "@tiptap/extension-task-list";
+import TaskItem from "@tiptap/extension-task-item";
+import Image from "@tiptap/extension-image";
+import {TableKit} from "@tiptap/extension-table";
+import Placeholder from "@tiptap/extension-placeholder";
+import {Details, DetailsContent, DetailsSummary} from "@tiptap/extension-details";
+import {
+  TextT, TextHOne, TextHTwo, TextHThree, ListBullets, ListNumbers, ListChecks,
+  CodeBlock, Quotes, Table as TableIcon, TextB, TextItalic, TextStrikethrough,
+  Code, LinkSimple, Image as ImageIcon, Paperclip, Plus, Minus, CaretRight,
+  TextAlignLeft, X, Info, Highlighter, TextUnderline, DotsSixVertical, Copy, Scissors, ClipboardText, ArrowUp, ArrowDown, Trash, ArrowCounterClockwise, ArrowClockwise, ArrowSquareOut, Rows, Columns, SelectionAll, type Icon,
+} from "@phosphor-icons/react";
+import DOMPurify from "dompurify";
+import "./editor.css";
+
+export type EditorServices = {
+  attach: (name: string, data: string) => Promise<string>;
+  attachment: (name: string) => Promise<string>;
+  openLink: (href: string, label?: string) => void | Promise<void>;
+  requestFile?: () => void;
+  requestClipboardImage?: () => void;
+  report: (error: unknown) => void;
+};
+
+export type EditorAction = "blocks" | "bold" | "italic" | "bullet" | "task" | "undo" | "redo" | "attachment";
+export type RichEditorApi = {
+  insertAttachment: (name: string, mime: string, label: string) => void;
+  command: (action: EditorAction) => void;
+};
+
+type Props = {
+  value: string;
+  onChange: (markdown: string) => void;
+  services: EditorServices;
+  onReformat?: () => void;
+  autoFocus?: boolean;
+  onReady?: (api: RichEditorApi) => void;
+  onFocusChange?: (focused: boolean) => void;
+};
+
+type Range = {from: number; to: number};
+type Position = {left: number; top: number};
+type SlashState = Position & {range: Range; query: string};
+type SelectionState = Position & {from: number; to: number};
+type BlockCommand = {label: string; description: string; icon: Icon; keywords?: string; run: (editor: Editor) => void};
+
+const blockCommands: BlockCommand[] = [
+  {label:"Text",description:"A plain paragraph",icon:TextT,keywords:"paragraph",run:e=>e.chain().focus().setParagraph().run()},
+  {label:"Heading 1",description:"A large section heading",icon:TextHOne,keywords:"h1 title",run:e=>e.chain().focus().toggleHeading({level:1}).run()},
+  {label:"Heading 2",description:"A section heading",icon:TextHTwo,keywords:"h2",run:e=>e.chain().focus().toggleHeading({level:2}).run()},
+  {label:"Heading 3",description:"A smaller heading",icon:TextHThree,keywords:"h3",run:e=>e.chain().focus().toggleHeading({level:3}).run()},
+  {label:"Bulleted list",description:"A list with bullet points",icon:ListBullets,keywords:"unordered",run:e=>e.chain().focus().toggleBulletList().run()},
+  {label:"Numbered list",description:"An ordered list",icon:ListNumbers,keywords:"ordered",run:e=>e.chain().focus().toggleOrderedList().run()},
+  {label:"To-do list",description:"Check items off as you go",icon:ListChecks,keywords:"todo task checklist checkbox toggle",run:e=>e.chain().focus().toggleTaskList().run()},
+  {label:"Toggle",description:"A collapsible section",icon:CaretRight,keywords:"details disclosure",run:e=>e.chain().focus().setDetails().run()},
+  {label:"Callout",description:"Highlight a thought or important detail",icon:Info,keywords:"notice info tip warning callout",run:e=>e.chain().focus().wrapIn("callout").run()},
+  {label:"Quote",description:"Set a passage apart",icon:Quotes,keywords:"blockquote",run:e=>e.chain().focus().toggleBlockquote().run()},
+  {label:"Code block",description:"A block of monospaced text",icon:CodeBlock,keywords:"monospace programming",run:e=>e.chain().focus().toggleCodeBlock().run()},
+  {label:"Table",description:"A simple three-column table",icon:TableIcon,run:e=>e.chain().focus().insertTable({rows:3,cols:3,withHeaderRow:true}).run()},
+  {label:"Divider",description:"Separate two sections",icon:Minus,keywords:"horizontal rule",run:e=>e.chain().focus().setHorizontalRule().run()},
+];
+
+function matchesMarkdown(text: string) {
+  return /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(text)
+    || /(?:^|\n):::(?:callout|details)\b/.test(text)
+    || /\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\n]+\)|![[^\]\n]*\]\([^)\n]+\)|~~[^~\n]+~~/.test(text);
+}
+
+function mimeFor(name: string) {
+  const extension = name.split(".").pop()?.toLowerCase();
+  return extension === "jpg" || extension === "jpeg" ? "image/jpeg" :
+    extension === "webp" ? "image/webp" : extension === "gif" ? "image/gif" :
+    extension === "svg" ? "image/svg+xml" : "image/png";
+}
+
+function AttachmentImage({node, extension, selected}: NodeViewProps) {
+  const raw = String(node.attrs.src ?? "");
+  const [src,setSrc] = useState(raw.startsWith("attachment:") ? "" : raw);
+  useEffect(()=>{
+    let live = true;
+    if(raw.startsWith("attachment:")){
+      const name = raw.slice("attachment:".length);
+      setSrc("");
+      (extension.options as {readAttachment?:(name: string)=>Promise<string>}).readAttachment?.(name)
+        .then(data=>{if(live)setSrc(`data:${mimeFor(name)};base64,${data}`);}).catch(()=>{});
+    }else setSrc(raw);
+    return ()=>{live=false;};
+  },[raw,extension]);
+  return <NodeViewWrapper className={"editor-image "+(selected?"image-selected":"")} contentEditable={false}>
+    {src?<img src={src} alt={String(node.attrs.alt||"Image")} title={node.attrs.title||undefined}/>:<span className="image-placeholder"><ImageIcon size={20}/>Image attachment</span>}
+  </NodeViewWrapper>;
+}
+
+function positionAt(editor: Editor, pos: number, above = false): Position {
+  const box = editor.view.coordsAtPos(pos);
+  const width = Math.min(310,window.innerWidth-24);
+  return {
+    left: Math.min(Math.max(12,box.left),window.innerWidth-width-12),
+    top: above ? Math.max(8,box.top-46) : Math.max(8,Math.min(box.bottom+8,window.innerHeight-Math.min(360,window.innerHeight-24)-8)),
+  };
+}
+
+/**
+ * The editor is shared by the desktop WebView and the Android document surface.
+ * Markdown remains the persistence format; edits happen against a rich document.
+ */
+export function RichEditor({value,onChange,services,onReformat,onReady,onFocusChange,autoFocus}:Props) {
+  const latest = useRef({onChange,services,onReformat,onReady,onFocusChange});
+  latest.current = {onChange,services,onReformat,onReady,onFocusChange};
+  const lastEmitted = useRef(value);
+  const editorRef = useRef<Editor|null>(null);
+  const [slash,setSlash] = useState<SlashState|null>(null);
+  const slashRef = useRef<SlashState|null>(null);
+  const [selection,setSelection] = useState<SelectionState|null>(null);
+  const [activeIndex,setActiveIndex] = useState(0);
+  const indexRef = useRef(0);
+  const dismissed = useRef<Range|null>(null);
+  const [link,setLink] = useState<{value:string;range:Range;position:Position}|null>(null);
+  const [context,setContext]=useState<{x:number;y:number;actions:ContextAction[]}|null>(null);
+  const [gutter,setGutter]=useState<{from:number;top:number;left:number}|null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const findCommands = useCallback((query:string) => {
+    const files:BlockCommand[] = [{
+      label:"Image or file",description:"Insert a local attachment",icon:Paperclip,keywords:"photo upload image attachment",
+      run:()=>latest.current.services.requestFile?latest.current.services.requestFile():fileInput.current?.click(),
+    }];
+    if(latest.current.services.requestClipboardImage) files.push({
+      label:"Paste image",description:"Insert an image from the clipboard",icon:ImageIcon,keywords:"paste clipboard",
+      run:()=>latest.current.services.requestClipboardImage?.(),
+    });
+    const commands = [...blockCommands,...files];
+    if(latest.current.onReformat)commands.push({
+      label:"Reformat",description:"Review a suggested text revision",icon:TextAlignLeft,keywords:"ai clean organize organise",
+      run:()=>latest.current.onReformat?.(),
+    });
+    const term = query.toLowerCase().trim();
+    return commands.filter(command=>`${command.label} ${command.keywords??""}`.toLowerCase().includes(term));
+  },[]);
+
+  const hideSlash = () => {
+    setSlash(null);
+    slashRef.current = null;
+  };
+
+  const refreshMenus = (editor:Editor) => {
+    const {selection:current, doc} = editor.state;
+    if (!current.empty) {
+      hideSlash();
+      if (editor.isFocused && !editor.isActive("codeBlock")) setSelection({...positionAt(editor,current.from,true),from:current.from,to:current.to});
+      else setSelection(null);
+      return;
+    }
+    setSelection(null);
+    if (!editor.isFocused || editor.isActive("codeBlock")) { hideSlash(); return; }
+    const $from = current.$from;
+    const preceding = $from.parent.textBetween(0,$from.parentOffset,"\n","\ufffc");
+    const match = /(?:^|\s)\/([\w -]*)$/.exec(preceding);
+    if(!match){dismissed.current=null;hideSlash();return;}
+    const from=current.from-match[1].length-1;
+    const range={from,to:current.to};
+    if(dismissed.current?.from===range.from&&dismissed.current.to===range.to)return;
+    const next={...positionAt(editor,current.from),range,query:match[1]};
+    if(doc.resolve(from).parent!==$from.parent)return;
+    if(slashRef.current?.query!==next.query){indexRef.current=0;setActiveIndex(0);}
+    slashRef.current=next;setSlash(next);
+  };
+
+  const execute = (editor:Editor,command:BlockCommand) => {
+    const state=slashRef.current;
+    if(state)editor.chain().focus().deleteRange(state.range).run();
+    hideSlash();
+    command.run(editor);
+  };
+
+  const insertAttachment = (editor:Editor,name:string,mime:string,label:string) => {
+    if(editor.isDestroyed)return;
+    if(mime.startsWith("image/"))editor.chain().focus().setImage({src:`attachment:${name}`,alt:label}).run();
+    else editor.chain().focus().insertContent({type:"text",text:label||name,marks:[{type:"link",attrs:{href:`attachment:${name}`}}]}).run();
+  };
+  const insertFiles = async (files:File[]) => {
+    for(const file of files){
+      try {
+        const data=await new Promise<string>((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+          reader.onerror=()=>reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        const name=await latest.current.services.attach(file.name||"image.png",data);
+        if(editorRef.current)insertAttachment(editorRef.current,name,file.type,file.name||"Image");
+      }catch(error){latest.current.services.report(error);}
+    }
+  };
+
+  const addBlockTo = (editor: Editor) => {
+    dismissed.current=null;
+    const last=editor.state.doc.lastChild;
+    if(last?.type.name==="paragraph"&&last.content.size===0){
+      editor.chain().focus("end").insertContent("/").run();
+    }else{
+      editor.chain().insertContentAt(editor.state.doc.content.size,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus("end").run();
+    }
+  };
+  const performAction = (editor:Editor, action:EditorAction) => {
+    switch(action){
+      case "blocks": addBlockTo(editor); break;
+      case "bold": editor.chain().focus().toggleBold().run(); break;
+      case "italic": editor.chain().focus().toggleItalic().run(); break;
+      case "bullet": editor.chain().focus().toggleBulletList().run(); break;
+      case "task": editor.chain().focus().toggleTaskList().run(); break;
+      case "undo": editor.chain().focus().undo().run(); break;
+      case "redo": editor.chain().focus().redo().run(); break;
+      case "attachment": if(latest.current.services.requestFile)latest.current.services.requestFile();else fileInput.current?.click(); break;
+    }
+  };
+
+  const editor = useEditor({
+    extensions:[
+      StarterKit.configure({link:{openOnClick:false,protocols:["attachment"],autolink:true}}),
+      Markdown.configure({markedOptions:{gfm:true}}),
+      TaskList, TaskItem.configure({nested:true}), Callout, Highlight,
+      Image.extend({addNodeView(){return ReactNodeViewRenderer(AttachmentImage);}}).configure({
+        allowBase64:true,
+        readAttachment:(name:string)=>latest.current.services.attachment(name),
+      } as Parameters<typeof Image.configure>[0]),
+      TableKit.configure({table:{resizable:true}}),
+      Details.configure({persist:true}),DetailsSummary,DetailsContent,
+      Placeholder.configure({placeholder:"Write something, or type / for blocks…",showOnlyCurrent:true}),
+    ],
+    content:value,
+    contentType:"markdown",
+    autofocus:autoFocus?"end":false,
+    immediatelyRender:false,
+    editorProps:{
+      attributes:{class:"document-content","aria-label":"Note content","data-testid":"rich-editor",spellcheck:"true"},
+      transformPastedHTML:html=>DOMPurify.sanitize(html,{
+        ADD_TAGS:["details","summary"],
+        ADD_ATTR:["data-type","data-checked","data-open","data-language","data-kind"],
+        ALLOWED_URI_REGEXP:/^(?:(?:https?|mailto|attachment):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+      }),
+      handlePaste:(_view,event)=>{
+        const clipboard=event.clipboardData;
+        if(!clipboard)return false;
+        const files=Array.from(clipboard.files);
+        if(files.length){void insertFiles(files);return true;}
+        const text=clipboard.getData("text/plain");
+        const html=clipboard.getData("text/html");
+        if(text&&matchesMarkdown(text)&&(!html||!/<(?:h[1-6]|strong|b|em|i|ul|ol|li|table|blockquote|pre|code|a|img)\b/i.test(html))){
+          return editorRef.current?.commands.insertContent(text,{contentType:"markdown"})??false;
+        }
+        return false;
+      },
+      handleClick:(_view,_pos,event)=>{
+        const target=(event.target as HTMLElement).closest("a");
+        if(!target)return false;
+        const href=target.getAttribute("href")||"";
+        if(href.startsWith("attachment:")||((event.ctrlKey||event.metaKey)&&/^https?:/i.test(href))){
+          event.preventDefault();void latest.current.services.openLink(href,target.textContent||undefined);return true;
+        }
+        return false;
+      },
+      handleKeyDown:(_view,event)=>{
+        const state=slashRef.current;
+        const current=editorRef.current;
+        if(!state||!current)return false;
+        const commands=findCommands(state.query);
+        if(event.key==="Escape"){dismissed.current=state.range;hideSlash();return true;}
+        if(event.key==="ArrowDown"||event.key==="ArrowUp"){
+          if(commands.length){indexRef.current=(indexRef.current+(event.key==="ArrowDown"?1:-1)+commands.length)%commands.length;setActiveIndex(indexRef.current);}
+          return true;
+        }
+        if(event.key==="Enter"&&commands.length){execute(current,commands[indexRef.current%commands.length]);return true;}
+        return false;
+      },
+    },
+    onCreate:({editor})=>{lastEmitted.current=value;editorRef.current=editor;latest.current.onReady?.({
+      insertAttachment:(name,mime,label)=>insertAttachment(editor,name,mime,label),
+      command:action=>performAction(editor,action),
+    });},
+    onUpdate:({editor})=>{
+      const markdown=editor.getMarkdown();
+      lastEmitted.current=markdown;
+      latest.current.onChange(markdown);
+      refreshMenus(editor);
+    },
+    onSelectionUpdate:({editor})=>refreshMenus(editor),
+    onFocus:({editor})=>{refreshMenus(editor);latest.current.onFocusChange?.(true);},
+    onBlur:()=>{setSelection(null);hideSlash();latest.current.onFocusChange?.(false);},
+  },[]);
+  editorRef.current=editor;
+
+  useEffect(()=>{
+    if(!editor||value===lastEmitted.current)return;
+    lastEmitted.current=value;
+    if(value!==editor.getMarkdown())editor.commands.setContent(value,{contentType:"markdown",emitUpdate:false});
+  },[editor,value]);
+  useEffect(()=>{
+    menuRef.current?.querySelector(".command-active")?.scrollIntoView({block:"nearest"});
+  },[activeIndex]);
+  useEffect(()=>{
+    const reposition=()=>{setGutter(null);if(editor&&slashRef.current)refreshMenus(editor);};
+    window.addEventListener("resize",reposition);
+    window.addEventListener("scroll",reposition,true);
+    return()=>{window.removeEventListener("resize",reposition);window.removeEventListener("scroll",reposition,true);};
+  },[editor]);
+
+  const blockAt=(element:HTMLElement, current:Editor)=>{
+    const direct=Array.from(current.view.dom.children).find(child=>child===element||child.contains(element));
+    if(!direct)return null;
+    const index=Array.from(current.view.dom.children).indexOf(direct);
+    if(index>=current.state.doc.childCount)return null;
+    let offset=0;
+    for(let n=0;n<index;n++)offset+=current.state.doc.child(n).nodeSize;
+    return {from:offset,node:current.state.doc.child(index),index,element:direct};
+  };
+  const showContext=(x:number,y:number,element:HTMLElement,blockOnly=false)=>{
+    if(!editor)return;
+    const block=blockAt(element,editor);
+    const actions:ContextAction[]=[];
+    const refocus=()=>editor.commands.focus();
+    const clip=(command:string)=>{refocus();document.execCommand(command);};
+    const paste=(plain=false)=>{refocus();if(plain){void navigator.clipboard.readText().then(text=>{editor.view.pasteText(text);}).catch(latest.current.services.report);}else void pasteFromClipboard(editor.view.dom).catch(latest.current.services.report);};
+    const href=element.closest("a")?.getAttribute("href");
+    if(href){
+      actions.push({label:href.startsWith("attachment:")?"Save attachment":"Open link",icon:ArrowSquareOut,run:()=>void latest.current.services.openLink(href,element.textContent||undefined)},
+        {label:"Copy link",icon:LinkSimple,run:()=>void navigator.clipboard.writeText(href).catch(latest.current.services.report)});
+    }
+    if(!blockOnly)actions.push(
+      {label:"Undo",icon:ArrowCounterClockwise,run:()=>{editor.chain().focus().undo().run();},shortcut:"Ctrl Z"},
+      {label:"Redo",icon:ArrowClockwise,run:()=>{editor.chain().focus().redo().run();}},
+      {label:"Cut",icon:Scissors,run:()=>clip("cut"),divider:true,disabled:editor.state.selection.empty,shortcut:"Ctrl X"},
+      {label:"Copy",icon:Copy,run:()=>clip("copy"),disabled:editor.state.selection.empty,shortcut:"Ctrl C"},
+      {label:"Paste",icon:ClipboardText,run:()=>paste(),shortcut:"Ctrl V"},
+      {label:"Paste as plain text",icon:ClipboardText,run:()=>paste(true)},
+      {label:"Select all",icon:SelectionAll,run:()=>{editor.chain().focus().selectAll().run();}}
+    );
+    if(block){
+      const {from,node,index}=block;
+      const selectBlock=()=>editor.chain().focus().setTextSelection(Math.min(from+1,editor.state.doc.content.size)).run();
+      const move=(direction:number)=>{
+        const doc=editor.state.doc;
+        const other=doc.maybeChild(index+direction);
+        if(!other)return;
+        const tr=editor.state.tr.delete(from,from+node.nodeSize);
+        const target=direction<0?from-other.nodeSize:from+other.nodeSize;
+        tr.insert(target,node);editor.view.dispatch(tr);refocus();
+      };
+      actions.push(
+        {label:"Insert block below",icon:Plus,divider:true,run:()=>{editor.chain().insertContentAt(from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}},
+        {label:"Duplicate block",icon:Copy,run:()=>{editor.commands.insertContentAt(from+node.nodeSize,node.toJSON());refocus();}},
+        {label:"Move up",icon:ArrowUp,disabled:index===0,run:()=>move(-1)},
+        {label:"Move down",icon:ArrowDown,disabled:index===editor.state.doc.childCount-1,run:()=>move(1)}
+      );
+      if(node.type.name==="callout")for(const kind of calloutKinds)actions.push({label:kind.label+" callout",icon:kind.icon,run:()=>{editor.view.dispatch(editor.state.tr.setNodeMarkup(from,undefined,{...node.attrs,kind:kind.id}));}});
+      if(node.isTextblock)actions.push({label:"Turn into callout",icon:Info,run:()=>{selectBlock();editor.chain().focus().wrapIn("callout").run();}},
+        {label:"Turn into heading",icon:TextHTwo,run:()=>{selectBlock();editor.chain().focus().setHeading({level:2}).run();}},
+        {label:"Turn into checklist",icon:ListChecks,run:()=>{selectBlock();editor.chain().focus().toggleTaskList().run();}});
+      if(editor.isActive("table"))actions.push(
+        {label:"Insert row below",icon:Rows,run:()=>{editor.chain().focus().addRowAfter().run();}},
+        {label:"Insert column right",icon:Columns,run:()=>{editor.chain().focus().addColumnAfter().run();}},
+        {label:"Delete row",icon:Trash,run:()=>{editor.chain().focus().deleteRow().run();}},
+        {label:"Delete column",icon:Trash,run:()=>{editor.chain().focus().deleteColumn().run();}}
+      );
+      actions.push({label:"Delete block",icon:Trash,danger:true,divider:true,run:()=>{editor.commands.deleteRange({from,to:from+node.nodeSize});refocus();}});
+    }
+    setSelection(null);hideSlash();setContext({x,y,actions});
+  };
+  const addBlock=()=>{if(editor)addBlockTo(editor);};
+  const beginLink=()=>{
+    if(!editor)return;
+    const range={from:editor.state.selection.from,to:editor.state.selection.to};
+    setLink({value:String(editor.getAttributes("link").href??""),range,position:positionAt(editor,range.from,true)});
+    setSelection(null);
+  };
+  const saveLink=()=>{
+    if(!editor||!link)return;
+    const href=link.value.trim();
+    if(href&&!/^(?:https?:|mailto:|attachment:)/i.test(href)){latest.current.services.report("Enter a valid web address.");return;}
+    const chain=editor.chain().focus().setTextSelection(link.range);
+    if(href)chain.extendMarkRange("link").setLink({href}).run();
+    else chain.unsetLink().run();
+    setLink(null);
+  };
+
+  return <div className="rich-editor" onContextMenu={event=>{
+      event.preventDefault();event.stopPropagation();
+      if(editor&&editor.state.selection.empty){
+        const pos=editor.view.posAtCoords({left:event.clientX,top:event.clientY});
+        if(pos)editor.commands.setTextSelection(pos.pos);
+      }
+      showContext(event.clientX,event.clientY,event.target as HTMLElement);
+    }} onMouseMove={event=>{
+      if(!editor||context||event.buttons)return;
+      const block=blockAt(event.target as HTMLElement,editor);
+      if(block){const rect=block.element.getBoundingClientRect();setGutter({from:block.from,top:rect.top,left:rect.left});}
+    }}>
+    {editor&&gutter&&gutter.left>=52&&window.matchMedia("(pointer:fine)").matches&&createPortal(<div className="block-gutter" style={{top:gutter.top,left:gutter.left-52}} onMouseDown={event=>event.preventDefault()}>
+      <button title="Insert block below" aria-label="Insert block below" onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
+      <button title="Block actions" aria-label="Block actions" onClick={event=>{const node=editor.view.nodeDOM(gutter.from);if(node instanceof HTMLElement)showContext(event.clientX,event.clientY,node,true);}}><DotsSixVertical size={19}/></button>
+    </div>,document.body)}
+    {context&&<ContextMenu x={context.x} y={context.y} actions={context.actions} close={()=>setContext(null)}/>}
+    <EditorContent editor={editor}/>
+    <button className="add-block" onClick={addBlock}><Plus size={17}/> Add block</button>
+    <input type="file" hidden multiple ref={fileInput} onChange={event=>{void insertFiles(Array.from(event.target.files??[]));event.target.value="";}}/>
+    {editor&&slash&&<div className="command-menu" ref={menuRef} role="listbox" aria-label="Insert a block" style={{left:slash.left,top:slash.top}} onMouseDown={event=>event.preventDefault()}>
+      <div className="command-heading">Insert a block</div>
+      {findCommands(slash.query).map((command,index)=><button key={command.label} role="option" aria-selected={index===activeIndex} className={index===activeIndex?"command-active":""} onMouseEnter={()=>{indexRef.current=index;setActiveIndex(index);}} onClick={()=>execute(editor,command)}>
+        <span className="command-icon"><command.icon size={22} weight="regular"/></span>
+        <span><strong>{command.label}</strong><small>{command.description}</small></span>
+      </button>)}
+      {!findCommands(slash.query).length&&<p className="command-empty">No matching blocks</p>}
+      <footer><kbd>↑</kbd><kbd>↓</kbd> Navigate <kbd>Enter</kbd> Insert</footer>
+    </div>}
+    {editor&&selection&&!link&&<div role="toolbar" aria-label="Text formatting" className="format-bubble" style={{left:selection.left,top:selection.top}} onMouseDown={e=>e.preventDefault()}>
+      {[
+        {label:"Bold",icon:TextB,active:editor.isActive("bold"),run:()=>editor.chain().focus().toggleBold().run()},
+        {label:"Italic",icon:TextItalic,active:editor.isActive("italic"),run:()=>editor.chain().focus().toggleItalic().run()},
+        {label:"Strike through",icon:TextStrikethrough,active:editor.isActive("strike"),run:()=>editor.chain().focus().toggleStrike().run()},
+        {label:"Underline",icon:TextUnderline,active:editor.isActive("underline"),run:()=>editor.chain().focus().toggleUnderline().run()},
+        {label:"Highlight",icon:Highlighter,active:editor.isActive("highlight"),run:()=>editor.chain().focus().toggleHighlight().run()},
+        {label:"Inline code",icon:Code,active:editor.isActive("code"),run:()=>editor.chain().focus().toggleCode().run()},
+        {label:"Link",icon:LinkSimple,active:editor.isActive("link"),run:beginLink},
+      ].map(mark=><button key={mark.label} title={mark.label} aria-label={mark.label} aria-pressed={mark.active} className={mark.active?"mark-active":""} onClick={mark.run}><mark.icon size={19}/></button>)}
+    </div>}
+    {editor&&link&&<form className="link-form" style={{left:link.position.left,top:link.position.top}} onSubmit={event=>{event.preventDefault();saveLink();}}>
+      <input autoFocus aria-label="Link address" placeholder="https://" value={link.value} onChange={event=>setLink({...link,value:event.target.value})}/>
+      <button type="submit">Apply</button><button type="button" aria-label="Close" onClick={()=>setLink(null)}><X size={16}/></button>
+    </form>}
+  </div>;
+}
