@@ -95,13 +95,57 @@ private fun PreviewSiteBadge(site:String,modifier:Modifier=Modifier.size(13.dp))
             drawLine(Color.Black,Offset(size.width*0.26f,size.height*0.42f),Offset(size.width*0.74f,size.height*0.42f),strokeWidth=size.minDimension*0.09f)
             drawLine(Color.Black,Offset(size.width*0.30f,size.height*0.60f),Offset(size.width*0.70f,size.height*0.60f),strokeWidth=size.minDimension*0.09f)
         }
-        "discord"->Canvas(modifier){drawRoundRect(Color(0xFF5865F2),cornerRadius=CornerRadius(size.width*0.28f,size.width*0.28f))}
-        "udemy"->Canvas(modifier){drawRoundRect(Color(0xFFA435F0),cornerRadius=CornerRadius(size.width*0.24f,size.width*0.24f))}
-        "figma"->Canvas(modifier){drawCircle(Color(0xFFF24E1E))}
-        "google"->Canvas(modifier){drawCircle(Color(0xFF4285F4))}
+        "discord"->Canvas(modifier){
+            drawRoundRect(Color(0xFF5865F2),topLeft=Offset(0f,size.height*0.14f),size=Size(size.width,size.height*0.72f),cornerRadius=CornerRadius(size.width*0.32f,size.width*0.32f))
+            drawCircle(Color.White,radius=size.minDimension*0.12f,center=Offset(size.width*0.35f,size.height*0.50f))
+            drawCircle(Color.White,radius=size.minDimension*0.12f,center=Offset(size.width*0.65f,size.height*0.50f))
+        }
+        "udemy"->Canvas(modifier){
+            drawRoundRect(Color(0xFFA435F0),cornerRadius=CornerRadius(size.width*0.24f,size.width*0.24f))
+            val stroke=Stroke(width=size.minDimension*0.13f,cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round)
+            val caret=Path().apply{
+                moveTo(size.width*0.28f,size.height*0.36f)
+                lineTo(size.width*0.50f,size.height*0.22f)
+                lineTo(size.width*0.72f,size.height*0.36f)
+            }
+            val u=Path().apply{
+                moveTo(size.width*0.30f,size.height*0.48f)
+                lineTo(size.width*0.30f,size.height*0.64f)
+                quadraticTo(size.width*0.50f,size.height*0.84f,size.width*0.70f,size.height*0.64f)
+                lineTo(size.width*0.70f,size.height*0.48f)
+            }
+            drawPath(caret,Color.White,style=stroke)
+            drawPath(u,Color.White,style=stroke)
+        }
+        "figma"->Canvas(modifier){
+            val r=size.minDimension*0.17f
+            drawCircle(Color(0xFFF24E1E),radius=r,center=Offset(size.width*0.35f,size.height*0.22f))
+            drawCircle(Color(0xFFFF7262),radius=r,center=Offset(size.width*0.65f,size.height*0.22f))
+            drawCircle(Color(0xFFA259FF),radius=r,center=Offset(size.width*0.35f,size.height*0.50f))
+            drawCircle(Color(0xFF1ABCFE),radius=r,center=Offset(size.width*0.65f,size.height*0.50f))
+            drawCircle(Color(0xFF0ACF83),radius=r,center=Offset(size.width*0.35f,size.height*0.78f))
+        }
+        "google"->Canvas(modifier){
+            val sw=size.minDimension*0.20f
+            val inset=sw/2f
+            val arcSize=Size(size.width-sw,size.height-sw)
+            val tl=Offset(inset,inset)
+            drawArc(Color(0xFF4285F4),startAngle=-15f,sweepAngle=65f,useCenter=false,topLeft=tl,size=arcSize,style=Stroke(sw))
+            drawArc(Color(0xFF34A853),startAngle=50f,sweepAngle=110f,useCenter=false,topLeft=tl,size=arcSize,style=Stroke(sw))
+            drawArc(Color(0xFFFBBC05),startAngle=160f,sweepAngle=60f,useCenter=false,topLeft=tl,size=arcSize,style=Stroke(sw))
+            drawArc(Color(0xFFEA4335),startAngle=220f,sweepAngle=105f,useCenter=false,topLeft=tl,size=arcSize,style=Stroke(sw))
+            drawLine(Color(0xFF4285F4),Offset(size.width*0.50f,size.height*0.50f),Offset(size.width*0.92f,size.height*0.50f),strokeWidth=sw)
+        }
         "notion"->Canvas(modifier){
             drawRoundRect(Color.White,cornerRadius=CornerRadius(size.width*0.2f,size.width*0.2f))
-            drawRoundRect(Color(0xFF222222),style=Stroke(width=size.minDimension*0.1f),cornerRadius=CornerRadius(size.width*0.2f,size.width*0.2f))
+            drawRoundRect(Color(0xFF222222),style=Stroke(width=size.minDimension*0.09f),cornerRadius=CornerRadius(size.width*0.2f,size.width*0.2f))
+            val nPath=Path().apply{
+                moveTo(size.width*0.32f,size.height*0.74f)
+                lineTo(size.width*0.32f,size.height*0.26f)
+                lineTo(size.width*0.68f,size.height*0.74f)
+                lineTo(size.width*0.68f,size.height*0.26f)
+            }
+            drawPath(nPath,Color(0xFF111111),style=Stroke(width=size.minDimension*0.13f,cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
         }
         "github"->PhIcon(R.drawable.ph_github_logo,modifier=modifier,tint=MaterialTheme.colorScheme.onSurface)
         "attachment"->PhIcon(R.drawable.ph_paperclip,modifier=modifier,tint=MaterialTheme.colorScheme.primary)
@@ -236,24 +280,37 @@ internal fun FullNotePreview(markdown:String,modifier:Modifier=Modifier){
             when(line.type){
                 "heading"->{
                     val size=when(line.level){1->29.sp;2->23.sp;else->19.sp}
-                    Text(styled,fontFamily=PlicoDisplayFont,fontSize=size,fontWeight=FontWeight.SemiBold,lineHeight=(size.value*1.25f).sp,color=colors.onSurface,modifier=Modifier.padding(top=if(line.level==1)8.dp else 4.dp))
+                    Row(Modifier.fillMaxWidth().padding(top=if(line.level==1)8.dp else 4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        if(line.site!=null)PreviewSiteBadge(line.site,Modifier.size(18.dp))
+                        Text(styled,fontFamily=PlicoDisplayFont,fontSize=size,fontWeight=FontWeight.SemiBold,lineHeight=(size.value*1.25f).sp,color=colors.onSurface)
+                    }
                 }
                 "bullet","ordered"->Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                    Text(if(line.type=="bullet")"\u2022" else line.prefix,fontFamily=PlicoBodyFont,fontSize=16.sp,color=colors.onSurface)
+                    if(line.site!=null)PreviewSiteBadge(line.site,Modifier.padding(top=6.dp).size(15.dp))
+                    else Text(if(line.type=="bullet")"\u2022" else line.prefix,fontFamily=PlicoBodyFont,fontSize=16.sp,color=colors.onSurface)
                     Text(styled,Modifier.weight(1f),fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=colors.onSurface)
                 }
                 "task"->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     PhIcon(if(line.checked)R.drawable.ph_check_square else R.drawable.ph_square,modifier=Modifier.padding(top=3.dp).size(20.dp),tint=if(line.checked)colors.primary else colors.onSurfaceVariant)
+                    if(line.site!=null)PreviewSiteBadge(line.site,Modifier.padding(top=6.dp).size(15.dp))
                     Text(styled,Modifier.weight(1f),fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=if(line.checked)colors.onSurfaceVariant else colors.onSurface,textDecoration=if(line.checked)TextDecoration.LineThrough else null)
                 }
-                "quote"->Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                "quote"->Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     Box(Modifier.width(3.dp).height(22.dp).clip(RoundedCornerShape(2.dp)).background(colors.primary))
-                    Text(styled,Modifier.padding(start=12.dp),fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=colors.onSurfaceVariant)
+                    if(line.site!=null)PreviewSiteBadge(line.site,Modifier.size(15.dp))
+                    Text(styled,Modifier.weight(1f),fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=colors.onSurfaceVariant)
+                }
+                "embed"->Row(Modifier.fillMaxWidth().padding(vertical=4.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant.copy(alpha=.45f)).padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    PreviewSiteBadge(line.site?:"web",Modifier.size(18.dp))
+                    Text(styled,Modifier.weight(1f),fontFamily=PlicoBodyFont,fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=colors.onSurface,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
                 "code"->Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.surfaceVariant.copy(alpha=.5f)).padding(horizontal=12.dp,vertical=6.dp)){
                     Text(line.text,fontFamily=FontFamily.Monospace,fontSize=14.sp,color=colors.onSurface)
                 }
-                else->Text(styled,fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=colors.onSurface)
+                else->if(line.site!=null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                    PreviewSiteBadge(line.site,Modifier.size(15.dp))
+                    Text(styled,Modifier.weight(1f),fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=colors.onSurface)
+                } else Text(styled,fontFamily=PlicoBodyFont,fontSize=16.sp,lineHeight=26.sp,color=colors.onSurface)
             }
         }
     }

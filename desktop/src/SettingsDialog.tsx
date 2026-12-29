@@ -251,7 +251,7 @@ export function SettingsDialog({
               <UploadSimple size={16} />Import
             </button>
             <button type="button" className="text-button" disabled={backupBusy} onClick={checkDatabase}>
-              Check DB
+              Check data
             </button>
           </div>
           <input
@@ -284,7 +284,7 @@ export function SettingsDialog({
             <span className="settings-icon"><Monitor size={21} /></span>
             <div>
               <h3>Windows</h3>
-              <p>Keep Plico close</p>
+              <p>Background &amp; tray</p>
             </div>
           </div>
           <div className="setting-row">

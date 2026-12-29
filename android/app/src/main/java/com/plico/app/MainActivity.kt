@@ -1,8 +1,6 @@
 package com.plico.app
 
 import android.Manifest
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -1396,16 +1394,77 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReminderDialog(item:Item,onDismiss:()->Unit,onSave:(JSONObject)->Unit) {
-    val context=LocalContext.current
     var whenAt by remember{mutableLongStateOf(item.reminder?:System.currentTimeMillis()+3600000)}
     var frequency by remember{mutableStateOf(item.repeat?.toString()?:"")}
     var until by remember{mutableStateOf(item.until)}
+    var pickingTarget by remember{mutableStateOf<Pair<Long,(Long)->Unit>?>(null)}
+    var pickingTime by remember{mutableStateOf<Pair<Calendar,(Long)->Unit>?>(null)}
     fun chooseDate(timestamp:Long,selected:(Long)->Unit){
-        val calendar=Calendar.getInstance().apply{timeInMillis=timestamp}
-        DatePickerDialog(context,{_,y,m,d->
-            calendar.set(y,m,d)
-            TimePickerDialog(context,{_,h,min->calendar.set(Calendar.HOUR_OF_DAY,h);calendar.set(Calendar.MINUTE,min);calendar.set(Calendar.SECOND,0);selected(calendar.timeInMillis)},calendar.get(Calendar.HOUR_OF_DAY),calendar.get(Calendar.MINUTE),false).show()
-        },calendar.get(Calendar.YEAR),calendar.get(Calendar.MONTH),calendar.get(Calendar.DAY_OF_MONTH)).show()
+        pickingTarget=timestamp to selected
+    }
+    pickingTarget?.let{(initialTs,onSelected)->
+        val pickerState=rememberDatePickerState(initialSelectedDateMillis=initialTs)
+        DatePickerDialog(
+            onDismissRequest={pickingTarget=null},
+            shape=PlicoSquircle(24.dp),
+            colors=DatePickerDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),
+            confirmButton={
+                TextButton(onClick={
+                    val pickedUtc=pickerState.selectedDateMillis
+                    if(pickedUtc!=null){
+                        val utcCal=Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply{timeInMillis=pickedUtc}
+                        val localCal=Calendar.getInstance().apply{
+                            timeInMillis=initialTs
+                            set(Calendar.YEAR,utcCal.get(Calendar.YEAR))
+                            set(Calendar.MONTH,utcCal.get(Calendar.MONTH))
+                            set(Calendar.DAY_OF_MONTH,utcCal.get(Calendar.DAY_OF_MONTH))
+                        }
+                        pickingTarget=null
+                        pickingTime=localCal to onSelected
+                    } else pickingTarget=null
+                }){Text("Next")}
+            },
+            dismissButton={TextButton(onClick={pickingTarget=null}){Text("Cancel")}},
+        ){
+            DatePicker(
+                state=pickerState,
+                colors=DatePickerDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),
+            )
+        }
+    }
+    pickingTime?.let{(localCal,onSelected)->
+        val timeState=rememberTimePickerState(
+            initialHour=localCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute=localCal.get(Calendar.MINUTE),
+        )
+        AlertDialog(
+            onDismissRequest={pickingTime=null},
+            shape=PlicoSquircle(24.dp),
+            containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
+            title={Text("Pick a time",fontFamily=PlicoDisplayFont,fontWeight=FontWeight.SemiBold)},
+            text={
+                Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+                    TimePicker(
+                        state=timeState,
+                        colors=TimePickerDefaults.colors(
+                            containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
+                            clockDialColor=MaterialTheme.colorScheme.surfaceContainer,
+                            selectorColor=MaterialTheme.colorScheme.primary,
+                        ),
+                    )
+                }
+            },
+            confirmButton={
+                TextButton(onClick={
+                    localCal.set(Calendar.HOUR_OF_DAY,timeState.hour)
+                    localCal.set(Calendar.MINUTE,timeState.minute)
+                    localCal.set(Calendar.SECOND,0)
+                    onSelected(localCal.timeInMillis)
+                    pickingTime=null
+                }){Text("Apply")}
+            },
+            dismissButton={TextButton(onClick={pickingTime=null}){Text("Cancel")}},
+        )
     }
     val sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
     val blockSheetDrag=remember {

@@ -87,10 +87,10 @@ class AndroidUpdateManager(context: Context) {
         client.newCall(request).execute().use { response ->
             if (response.code == 404) throw UpdateFeedNotPublishedException()
             if (response.code == 403 || response.code == 429) {
-                error("GitHub API rate limit reached; try again shortly")
+                error("Too many update checks right now. Try again shortly.")
             }
-            if (!response.isSuccessful) error("GitHub returned HTTP ${response.code}")
-            val body = response.body?.string() ?: error("GitHub returned an empty response")
+            if (!response.isSuccessful) error("Couldn't check for updates right now (HTTP ${response.code}).")
+            val body = response.body?.string() ?: error("Update check returned an empty response.")
             val json = JSONObject(body)
 
             val rawTag = json.optString("tag_name").trim()
@@ -115,7 +115,7 @@ class AndroidUpdateManager(context: Context) {
             val (assetName, downloadUrl, assetSize, sha256) = picked
             require(isTrustedReleaseUrl(downloadUrl)) { "Release APK URL points outside the official Plico repository" }
             if (sha256 != null) {
-                require(SHA256_PATTERN.matches(sha256)) { "Release APK contains an invalid SHA-256 digest" }
+                require(SHA256_PATTERN.matches(sha256)) { "This release update couldn't be validated." }
             }
 
             fun findAssetUrl(targetName: String): String? {
@@ -176,10 +176,10 @@ class AndroidUpdateManager(context: Context) {
                 fetchVerifiedManifestHash(release.checksumsUrl, release.checksumsSigUrl, release.assetName)
             }
             release.sha256 != null -> {
-                require(SHA256_PATTERN.matches(release.sha256)) { "Release APK contains an invalid SHA-256 digest" }
+                require(SHA256_PATTERN.matches(release.sha256)) { "This release update couldn't be validated." }
                 release.sha256.lowercase()
             }
-            else -> error("Release is missing both a signed checksum manifest and SHA-256 digest; refusing unverified install")
+            else -> error("This release is missing validation info and can't be installed safely.")
         }
 
         val directory = File(appContext.cacheDir, "updates").apply {
@@ -237,7 +237,7 @@ class AndroidUpdateManager(context: Context) {
                 }
                 val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
                 require(actualDigest.equals(expectedSha256, ignoreCase = true)) {
-                    "APK SHA-256 verification failed; the file was discarded"
+                    "Downloaded update couldn't be verified and was discarded."
                 }
             }
 
@@ -449,7 +449,7 @@ class AndroidUpdateManager(context: Context) {
             val engine = EdDSAEngine(MessageDigest.getInstance(spec.hashAlgorithm))
             engine.initVerify(publicKey)
             val valid = runCatching { engine.verifyOneShot(manifest, sig) }.getOrDefault(false)
-            check(valid) { "Ed25519 signature verification failed for release checksums" }
+            check(valid) { "Update verification failed. Please try again later." }
         }
 
         internal fun parseChecksumForAsset(manifest: String, assetName: String): String? {
