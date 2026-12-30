@@ -40,45 +40,45 @@ type DemoNote = {
 
 const demoNotes: DemoNote[] = [
   {
-    id: "wishlist",
-    title: "Steam wishlist",
+    id: "budget",
+    title: "Trip budget",
     favorite: true,
     date: "Dec 30",
     preview: [
       {
         type: "table",
         rows: [
-          ["Game", "Price", "Priority"],
-          ["Red Dead 2", "₹1,249", "High"],
-          ["NieR:Automata", "₹532", "High"],
-          ["RE4 Remake", "₹2,497", "Later"],
+          ["Item", "Cost", "Status"],
+          ["Train tickets", "$84", "Booked"],
+          ["Hotel (2 nights)", "$240", "Booked"],
+          ["Museum pass", "$32", "Planned"],
         ],
       },
     ],
     table: [
-      ["Game", "Last price", "Priority"],
-      ["Red Dead Redemption 2", "₹1,249", "High"],
-      ["NieR:Automata", "₹532", "High"],
-      ["Resident Evil 4 Remake", "₹2,497", "Later"],
+      ["Item", "Estimate", "Status"],
+      ["Train tickets", "$84", "Booked"],
+      ["Hotel (2 nights)", "$240", "Booked"],
+      ["Museum pass", "$32", "Planned"],
     ],
     fullBody: [
       "Structured tables render as crisp mini-grids right on note cards and expand cleanly when opened.",
     ],
   },
   {
-    id: "knowledge",
-    title: "Knowledge gaps",
+    id: "references",
+    title: "Design references",
     date: "Dec 30",
     preview: [
-      { type: "link", site: "youtube", label: "React state patterns" },
-      { type: "link", site: "github", label: "plico-core workspace" },
-      { type: "link", site: "web", label: "Foundations intro" },
-      { type: "task", text: "Review notes", checked: true },
+      { type: "link", site: "youtube", label: "Typography basics" },
+      { type: "link", site: "github", label: "Open icon system" },
+      { type: "link", site: "web", label: "Grid layout guide" },
+      { type: "task", text: "Bookmark favorites", checked: true },
     ],
     links: [
-      { site: "youtube", label: "React state patterns", domain: "youtube.com" },
-      { site: "github", label: "plico-core workspace", domain: "github.com" },
-      { site: "web", label: "Foundations intro", domain: "theodinproject.com" },
+      { site: "youtube", label: "Typography basics", domain: "youtube.com" },
+      { site: "github", label: "Open icon system", domain: "github.com" },
+      { site: "web", label: "Grid layout guide", domain: "example.com" },
     ],
     fullBody: [
       "Links show crisp site badges and offline preview metadata automatically. Select any linked text to copy, open, edit, or unlink from the Notion-style strip.",

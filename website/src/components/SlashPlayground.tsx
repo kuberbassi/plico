@@ -116,10 +116,10 @@ export function SlashPlayground() {
               {active === "table" && (
                 <div className="ws-editor-table" role="table" style={{ marginBottom: 0 }}>
                   {[
-                    ["Game", "Price", "Priority"],
-                    ["Red Dead 2", "₹1,249", "High"],
-                    ["NieR:Automata", "₹532", "High"],
-                    ["RE4 Remake", "₹2,497", "Later"],
+                    ["Item", "Cost", "Status"],
+                    ["Train tickets", "$84", "Booked"],
+                    ["Hotel (2 nights)", "$240", "Booked"],
+                    ["Museum pass", "$32", "Planned"],
                   ].map((row, rIdx) => (
                     <div
                       key={rIdx}
