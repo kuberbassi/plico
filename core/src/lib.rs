@@ -1175,6 +1175,7 @@ impl Store {
             "import_backup" => self.import_backup(&require(args, "data")?),
             "integrity_check" => self.integrity_check(),
             "format" => Ok(json!(tidy_markdown(&require(args, "text")?))),
+            "table_offline" => Ok(json!(ai_safety::text_to_table_offline(&require(args, "text")?)?)),
             "settings" => Ok(json!({
                 "geminiConfigured": self.setting("gemini_key")?.is_some_and(|x| !x.is_empty()),
                 "geminiModel": self.setting("gemini_model")?.unwrap_or_else(|| "gemini-3.1-flash-lite".into()),

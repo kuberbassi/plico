@@ -26,6 +26,7 @@ type EmbeddedApi = {
   insertAttachment: (name: string, mime: string, label: string) => void;
   command: (action: EditorAction) => void;
   toolbarVisible: (visible: boolean) => void;
+  getSelectionText: () => string;
   flush: () => void;
 };
 declare global {
@@ -59,8 +60,11 @@ function EmbeddedEditor() {
         setDocumentState(previous=>{
           const nextId=docId??previous.docId;
           if(nextId!==previous.docId){
-            // Switching notes: flush previous, then remount RichEditor with clean undo history & scroll.
+            // Switching notes: flush previous, scroll cleanly to top, then remount with fresh history.
             editorApi.current?.flush();
+            window.scrollTo(0, 0);
+            document.documentElement.scrollTop = 0;
+            document.body.scrollTop = 0;
             return {docId:nextId,value:markdown,revision:previous.revision+1};
           }
           return {docId:nextId,value:markdown,revision:previous.revision+1};
@@ -69,11 +73,15 @@ function EmbeddedEditor() {
       insertAttachment:(name,mime,label)=>editorApi.current?.insertAttachment(name,mime,label),
       command:action=>editorApi.current?.command(action),
       toolbarVisible:visible=>document.documentElement.classList.toggle("native-toolbar",visible),
+      getSelectionText:()=>editorApi.current?.getSelectionText()??"",
       flush:()=>editorApi.current?.flush(),
     };
     bridge?.ready();
     return()=>{delete window.plicoEditor;};
   },[]);
+  useEffect(()=>{
+    window.scrollTo(0, 0);
+  },[documentState.docId]);
   useEffect(()=>{
     if(!editorReady||documentState.revision===0)return;
     let second:number|undefined;

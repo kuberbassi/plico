@@ -2,6 +2,7 @@ package com.plico.app
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,11 +39,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private data class PreviewLine(val text:String,val type:String,val checked:Boolean=false,val level:Int=0,val prefix:String="",val site:String?=null)
+private sealed class PreviewBlock {
+    data class Line(val line:PreviewLine):PreviewBlock()
+    data class Table(val headers:List<String>,val rows:List<List<String>>):PreviewBlock()
+}
 private val previewTask=Regex("^[-*+]\\s+\\[([ xX])]\\s*(.*)$")
 private val previewHeading=Regex("^(#{1,6})\\s+(.+)$")
 private val previewBullet=Regex("^[-*+]\\s+(.+)$")
 private val previewOrdered=Regex("^(\\d+[.)])\\s+(.+)$")
 private val previewEmbed=Regex("^:::embed\\s+\\{([^}]*)\\}\\s*:::$")
+private val tableSepCell=Regex("^:?-{2,}:?$")
 private val inlineMark=Regex("(\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|==[^=]+==|`[^`]+`|\\*[^*]+\\*|_[^_]+_)")
 private val mdLinkUrl=Regex("\\[[^]]+]\\(((?:https?://|attachment:)[^)]+)\\)")
 private val bareHttpUrl=Regex("https?://[^\\s)]+")
@@ -181,21 +187,54 @@ private fun shortUrlPreview(raw:String):String = runCatching {
     }
 }.getOrDefault(raw)
 
-private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = buildList {
+private fun splitTableRow(line:String):List<String> =
+    line.trim().removePrefix("|").removeSuffix("|").split("|").map{it.trim()}
+
+private fun isTableSeparator(line:String):Boolean {
+    val t=line.trim()
+    if(!t.contains('-'))return false
+    val cells=splitTableRow(t)
+    return cells.size>=2&&cells.all{tableSepCell.matches(it)}
+}
+
+private fun parsePreviewBlocks(markdown:String, maxLines:Int=4, maxTableRows:Int=3):List<PreviewBlock> = buildList {
+    val rawLines=markdown.take(if(maxLines>4)8000 else 3000).replace("\r\n","\n").split("\n")
     var fenced=false
-    for(raw in markdown.take(if(maxLines>4)8000 else 2400).lineSequence()){
-        val line=raw.trim()
+    var count=0
+    var i=0
+    while(i<rawLines.size&&count<maxLines){
+        val line=rawLines[i].trim()
         val embed=previewEmbed.matchEntire(line)
         if(embed!=null){
             val attrs=embed.groupValues[1]
             val title=Regex("\\btitle=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
             val url=Regex("\\burl=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
-            add(PreviewLine(title?.takeIf{it.isNotBlank()}?:url?.let(::shortUrlPreview)?:"Embedded link","embed",site=url?.let(::detectSite)?:"web"))
-            if(size>=maxLines)break
+            add(PreviewBlock.Line(PreviewLine(title?.takeIf{it.isNotBlank()}?:url?.let(::shortUrlPreview)?:"Embedded link","embed",site=url?.let(::detectSite)?:"web")))
+            count++
+            i++
             continue
         }
-        if(line.isBlank()||line.startsWith(":::")||line.matches(Regex("(?i)</?aside\\b[^>]*>"))||line.matches(Regex("[-*_]{3,}")))continue
-        if(line.startsWith("\u0060\u0060\u0060")||line.startsWith("~~~")){fenced=!fenced;continue}
+        if(line.isBlank()||line.startsWith(":::")||line.matches(Regex("(?i)</?aside\\b[^>]*>"))||line.matches(Regex("[-*_]{3,}"))){i++;continue}
+        if(line.startsWith("\u0060\u0060\u0060")||line.startsWith("~~~")){fenced=!fenced;i++;continue}
+        if(!fenced&&line.contains('|')&&i+1<rawLines.size&&isTableSeparator(rawLines[i+1])){
+            val headers=splitTableRow(line).take(4)
+            if(headers.size>=2){
+                val rows=mutableListOf<List<String>>()
+                var j=i+2
+                while(j<rawLines.size&&rows.size<maxTableRows){
+                    val rowLine=rawLines[j].trim()
+                    if(rowLine.isBlank()||!rowLine.contains('|'))break
+                    val cells=splitTableRow(rowLine).take(headers.size).toMutableList()
+                    while(cells.size<headers.size)cells.add("")
+                    rows.add(cells)
+                    j++
+                }
+                add(PreviewBlock.Table(headers,rows))
+                i=j
+                count+=minOf(maxLines,1+rows.size)
+                continue
+            }
+        }
         val task=previewTask.matchEntire(line)
         val heading=previewHeading.matchEntire(line)
         val bullet=previewBullet.matchEntire(line)
@@ -207,10 +246,62 @@ private fun parsePreview(markdown:String, maxLines:Int=4):List<PreviewLine> = bu
             bullet!=null->PreviewLine(bullet.groupValues[1],"bullet",site=firstSite(bullet.groupValues[1]))
             ordered!=null->PreviewLine(ordered.groupValues[2],"ordered",prefix=ordered.groupValues[1],site=firstSite(ordered.groupValues[2]))
             line.startsWith(">")->line.removePrefix(">").trim().let{PreviewLine(it,"quote",site=firstSite(it))}
-            else->line.trim('|').replace(Regex("\\s*\\|\\s*"),"  |  ").let{PreviewLine(it,"text",site=firstSite(it))}
+            else->line.trim('|').replace(Regex("\\s*\\|\\s*"),"  ·  ").let{PreviewLine(it,"text",site=firstSite(it))}
         }
-        add(next)
-        if(size>=maxLines)break
+        add(PreviewBlock.Line(next))
+        count++
+        i++
+    }
+}
+
+@Composable
+private fun MiniTableGrid(headers:List<String>,rows:List<List<String>>,compact:Boolean=true){
+    val colors=MaterialTheme.colorScheme
+    val isDark=LocalPlicoDark.current
+    val borderColor=colors.outline.copy(alpha=if(isDark).52f else .62f)
+    val headerBg=colors.primary.copy(alpha=if(isDark).16f else .10f)
+    val bodyBg=colors.surfaceVariant.copy(alpha=if(isDark).28f else .22f)
+    val cellTextSize=if(compact)10.5.sp else 12.5.sp
+    val cellPadH=if(compact)6.dp else 9.dp
+    val cellPadV=if(compact)3.dp else 6.dp
+    val rowH=if(compact)20.dp else 28.dp
+    val shape=RoundedCornerShape(if(compact)9.dp else 11.dp)
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(bodyBg)
+            .then(Modifier.border(.75.dp,borderColor,shape)),
+    ){
+        Row(Modifier.fillMaxWidth().background(headerBg)){
+            headers.forEachIndexed{ci,h->
+                if(ci>0)Box(Modifier.width(.75.dp).height(rowH).background(borderColor))
+                Text(
+                    formatInlineMarkdown(h),
+                    Modifier.weight(1f).padding(horizontal=cellPadH,vertical=cellPadV),
+                    fontSize=cellTextSize,
+                    fontWeight=FontWeight.SemiBold,
+                    color=colors.onSurface,
+                    maxLines=1,
+                    overflow=TextOverflow.Ellipsis,
+                )
+            }
+        }
+        rows.forEach{row->
+            Box(Modifier.fillMaxWidth().height(.75.dp).background(borderColor))
+            Row(Modifier.fillMaxWidth()){
+                row.forEachIndexed{ci,cell->
+                    if(ci>0)Box(Modifier.width(.75.dp).height(rowH).background(borderColor))
+                    Text(
+                        formatInlineMarkdown(cell),
+                        Modifier.weight(1f).padding(horizontal=cellPadH,vertical=cellPadV),
+                        fontSize=cellTextSize,
+                        color=colors.onSurfaceVariant,
+                        maxLines=1,
+                        overflow=TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -218,7 +309,7 @@ private fun formatInlineMarkdown(raw:String, codeBg:androidx.compose.ui.graphics
     val plain=raw
         .replace("&amp;","&")
         .replace(Regex("(?i)</?(?:span|mark|aside|div|u|sub|sup)\\b[^>]*>"),"")
-        .replace(Regex("\\\\([_*~`\\[\\]()#+\\-])"),"$1")
+        .replace(Regex("\\\\([_*~`\\[\\]()#+\\-|])"),"$1")
         .replace(Regex("!\\[([^]]*)]\\([^)]*\\)")){it.groupValues[1].ifBlank{"Image"}}
         .replace(Regex("\\[([^]]+)]\\([^)]*\\)"),"$1")
         .replace(Regex("https?://[^\\s)]+")){shortUrlPreview(it.value)}
@@ -242,21 +333,27 @@ private fun formatInlineMarkdown(raw:String, codeBg:androidx.compose.ui.graphics
 
 @Composable
 internal fun NotePreview(markdown:String,modifier:Modifier=Modifier){
-    val lines=remember(markdown){parsePreview(markdown,3)}
+    val blocks=remember(markdown){parsePreviewBlocks(markdown,4,3)}
     val colors=MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)){
-        if(lines.isEmpty())Text("Empty note",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
-        lines.forEach{line->
-            val text=remember(line){formatInlineMarkdown(line.text)}
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                if(line.type=="task")PhIcon(if(line.checked)R.drawable.ph_check_square else R.drawable.ph_square,modifier=Modifier.size(14.dp),tint=colors.primary)
-                if((line.type=="bullet"||line.type=="ordered")&&line.site==null)Text(if(line.type=="bullet")"\u2022" else line.prefix,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-                if(line.site!=null)PreviewSiteBadge(line.site,Modifier.size(13.dp))
-                Text(text,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,
-                    color=if(line.type=="heading"||line.type=="embed")colors.onSurface else colors.onSurfaceVariant,
-                    fontWeight=if(line.type=="heading"||line.type=="embed")FontWeight.SemiBold else null,
-                    textDecoration=if(line.checked)TextDecoration.LineThrough else null,
-                    maxLines=1,overflow=TextOverflow.Ellipsis)
+        if(blocks.isEmpty())Text("Empty note",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+        blocks.forEach{block->
+            when(block){
+                is PreviewBlock.Table->MiniTableGrid(block.headers,block.rows,compact=true)
+                is PreviewBlock.Line->{
+                    val line=block.line
+                    val text=remember(line){formatInlineMarkdown(line.text)}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        if(line.type=="task")PhIcon(if(line.checked)R.drawable.ph_check_square else R.drawable.ph_square,modifier=Modifier.size(14.dp),tint=colors.primary)
+                        if((line.type=="bullet"||line.type=="ordered")&&line.site==null)Text(if(line.type=="bullet")"\u2022" else line.prefix,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                        if(line.site!=null)PreviewSiteBadge(line.site,Modifier.size(13.dp))
+                        Text(text,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,
+                            color=if(line.type=="heading"||line.type=="embed")colors.onSurface else colors.onSurfaceVariant,
+                            fontWeight=if(line.type=="heading"||line.type=="embed")FontWeight.SemiBold else null,
+                            textDecoration=if(line.checked)TextDecoration.LineThrough else null,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }
@@ -268,14 +365,19 @@ internal fun NotePreview(markdown:String,modifier:Modifier=Modifier){
  */
 @Composable
 internal fun FullNotePreview(markdown:String,modifier:Modifier=Modifier,maxLines:Int=24){
-    val lines=remember(markdown,maxLines){parsePreview(markdown,maxLines)}
+    val blocks=remember(markdown,maxLines){parsePreviewBlocks(markdown,maxLines,maxTableRows=if(maxLines>24)30 else 8)}
     val colors=MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        if(lines.isEmpty()){
+        if(blocks.isEmpty()){
             Text("Write something, or type / for blocks…",fontFamily=PlicoBodyFont,fontSize=16.sp,color=colors.onSurfaceVariant.copy(alpha=.6f))
             return@Column
         }
-        lines.forEach{line->
+        blocks.forEach{block->
+            if(block is PreviewBlock.Table){
+                MiniTableGrid(block.headers,block.rows,compact=false)
+                return@forEach
+            }
+            val line=(block as PreviewBlock.Line).line
             val styled=remember(line,colors.surfaceVariant){formatInlineMarkdown(line.text,colors.surfaceVariant)}
             when(line.type){
                 "heading"->{

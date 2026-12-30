@@ -152,6 +152,10 @@ class MainActivity: ComponentActivity() {
             com.plico.app.updates.UpdateScheduler.checkNowAsync(this)
         }
         handleOAuthIntent(intent)
+        intent?.getStringExtra(TodoWidgetProvider.EXTRA_ACTION)?.let{action->
+            pendingWidgetAction.value=action
+            intent.removeExtra(TodoWidgetProvider.EXTRA_ACTION)
+        }
         setContent {
             val prefs=remember{getSharedPreferences("plico",Context.MODE_PRIVATE)}
             var themeMode by remember{mutableStateOf(prefs.getString("theme_mode","system")?:"system")}
@@ -168,6 +172,8 @@ class MainActivity: ComponentActivity() {
                         Plico(
                             themeMode=themeMode,
                             onThemeMode={next->themeMode=next;prefs.edit().putString("theme_mode",next).apply()},
+                            widgetAction=pendingWidgetAction.value,
+                            onWidgetActionHandled={pendingWidgetAction.value=null},
                         )
                     }
                 }
@@ -175,9 +181,15 @@ class MainActivity: ComponentActivity() {
         }
     }
 
+    private val pendingWidgetAction=mutableStateOf<String?>(null)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleOAuthIntent(intent)
+        intent.getStringExtra(TodoWidgetProvider.EXTRA_ACTION)?.let{action->
+            pendingWidgetAction.value=action
+            intent.removeExtra(TodoWidgetProvider.EXTRA_ACTION)
+        }
     }
 
     override fun onResume() {
@@ -203,7 +215,7 @@ class MainActivity: ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
-private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
+private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:String?=null,onWidgetActionHandled:()->Unit={}) {
     val isDark=LocalPlicoDark.current
     val context=LocalContext.current
     val prefs=remember{context.getSharedPreferences("plico",Context.MODE_PRIVATE)}
@@ -263,6 +275,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
         if(generation==editGeneration)entries=result.first
         settings=result.second
         initialLoaded=true
+        TodoWidgetProvider.refresh(context)
     }
     fun sync() {
         if(!connected||syncing)return
@@ -297,8 +310,12 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
     }
     fun patch(id:String, value:JSONObject) {
         editGeneration++
+        val targetKind=entries.find{it.id==id}?.kind
         entries=entries.map { if(it.id==id)it.with(value) else it }.filter { !it.json.optBoolean("deleted") }
         edits.enqueue(id,value)
+        if(targetKind=="todo"){
+            scope.launch{delay(220);TodoWidgetProvider.refresh(context)}
+        }
     }
     fun select(target:Item) {
         if(target.kind=="folder"){actionId=target.id;dialog="rename";return}
@@ -332,7 +349,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                 editGeneration++;entries=entries+new;query="";dialog=""
                 when(kind){
                     "folder"->{page=new.id;selected=null}
-                    "todo"->{if(currentFolder==null&&page!="all"&&page!="todos")page="todos";selected=null;focusTodo=new.id}
+                    "todo"->{if(currentFolder==null&&page!="all"&&page!="todos")page="todos";selected=null;focusTodo=new.id;TodoWidgetProvider.refresh(context)}
                     else->{if(currentFolder==null&&page!="all"&&page!="notes")page="notes";select(new);focusTitle=new.id}
                 }
             } catch(e:Exception){error(e)}
@@ -348,35 +365,64 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
             }catch(e:Exception){error(e)}}
             return
         }
-        if(!settings.optBoolean("geminiConfigured")){dialog="settings";return}
-        if(target.body.isBlank()){error(IllegalStateException("Write some note content before running AI formatting."));return}
-        reformatting=target.id
-        scope.launch {
-            try{
-                val res=withContext(Dispatchers.IO){Core.call(context,"gemini_review",obj("text" to target.body,"mode" to mode)) as JSONObject}
-                val warnArr=res.optJSONArray("warnings")
-                val warns=buildList{if(warnArr!=null)for(i in 0 until warnArr.length())add(warnArr.optString(i))}
-                revision=Revision(
-                    id=target.id,
-                    original=target.body,
-                    proposed=res.optString("markdown"),
-                    mode=res.optString("mode",mode),
-                    originalWords=res.optInt("originalWords"),
-                    revisedWords=res.optInt("revisedWords"),
-                    preservedUrls=res.optInt("preservedUrls"),
-                    totalUrls=res.optInt("totalUrls"),
-                    preservedAttachments=res.optInt("preservedAttachments"),
-                    totalAttachments=res.optInt("totalAttachments"),
-                    preservedEmbeds=res.optInt("preservedEmbeds"),
-                    totalEmbeds=res.optInt("totalEmbeds"),
-                    preservedCode=res.optInt("preservedCodeBlocks"),
-                    totalCode=res.optInt("totalCodeBlocks"),
-                    warnings=warns.filter{it.isNotBlank()},
-                )
-                dialog="revision"
-            }catch(e:Exception){error(e)}
-            finally{reformatting=null}
+        val runWithSelection: (String) -> Unit = { selectedText ->
+            val input=if(mode=="table"&&selectedText.isNotBlank())selectedText else target.body
+            if(input.isBlank()){error(IllegalStateException("Write some note content before running AI formatting."))}
+            else if(!settings.optBoolean("geminiConfigured")){
+                if(mode=="table"){
+                    reformatting=target.id
+                    scope.launch{
+                        try{
+                            val tableMd=withContext(io){Core.call(context,"table_offline",obj("text" to input)) as String}
+                            val nextProposed=if(selectedText.isNotBlank())target.body.replace(selectedText,tableMd) else tableMd
+                            val origWords=target.body.split(Regex("\\s+")).count{it.isNotBlank()}
+                            val revWords=nextProposed.split(Regex("\\s+")).count{it.isNotBlank()}
+                            revision=Revision(
+                                id=target.id,original=target.body,proposed=nextProposed,mode="table",
+                                originalWords=origWords,revisedWords=revWords,
+                                warnings=listOf("Generated offline without Gemini. Add a Gemini API key in Settings for smart table extraction from mixed notes."),
+                            )
+                            dialog="revision"
+                        }catch(e:Exception){error(e)}
+                        finally{reformatting=null}
+                    }
+                } else {
+                    dialog="settings"
+                }
+            } else {
+                reformatting=target.id
+                scope.launch {
+                    try{
+                        val res=withContext(Dispatchers.IO){Core.call(context,"gemini_review",obj("text" to input,"mode" to mode)) as JSONObject}
+                        val warnArr=res.optJSONArray("warnings")
+                        val warns=buildList{if(warnArr!=null)for(i in 0 until warnArr.length())add(warnArr.optString(i))}
+                        val rawProposed=res.optString("markdown")
+                        val proposed=if(mode=="table"&&selectedText.isNotBlank())target.body.replace(selectedText,rawProposed) else rawProposed
+                        revision=Revision(
+                            id=target.id,
+                            original=target.body,
+                            proposed=proposed,
+                            mode=res.optString("mode",mode),
+                            originalWords=res.optInt("originalWords"),
+                            revisedWords=res.optInt("revisedWords"),
+                            preservedUrls=res.optInt("preservedUrls"),
+                            totalUrls=res.optInt("totalUrls"),
+                            preservedAttachments=res.optInt("preservedAttachments"),
+                            totalAttachments=res.optInt("totalAttachments"),
+                            preservedEmbeds=res.optInt("preservedEmbeds"),
+                            totalEmbeds=res.optInt("totalEmbeds"),
+                            preservedCode=res.optInt("preservedCodeBlocks"),
+                            totalCode=res.optInt("totalCodeBlocks"),
+                            warnings=warns.filter{it.isNotBlank()},
+                        )
+                        dialog="revision"
+                    }catch(e:Exception){error(e)}
+                    finally{reformatting=null}
+                }
+            }
         }
+        if(mode=="table") WarmEditorPool.getSelectionText(runWithSelection)
+        else runWithSelection("")
     }
     DisposableEffect(lifecycle) {
         val observer=LifecycleEventObserver { _, event ->
@@ -401,6 +447,15 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
         if(initialLoaded) {
             withFrameNanos{}
             WarmEditorPool.warm(context,isDark)
+        }
+    }
+    LaunchedEffect(initialLoaded,widgetAction) {
+        if(initialLoaded && widgetAction!=null){
+            when(widgetAction){
+                "open_todos" -> { selected=null; page="todos"; query="" }
+                "new_todo" -> { selected=null; page="todos"; query=""; create("todo","",null) }
+            }
+            onWidgetActionHandled()
         }
     }
     if(showOnboarding){
@@ -450,36 +505,27 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                     val visibility=this
                     val screenItem=entries.find { it.id==screenId }
                     if(screenItem!=null) {
-                        val settled=visibility.transition.currentState==EnterExitState.Visible &&
-                            !visibility.transition.isRunning && !sharedScope.isTransitionActive && selected==screenId
                         key(screenId){
                             val morph = if(screenItem.kind=="folder") Modifier else sharedScope.noteMorph(
                                 screenItem.id,visibility,restingRadius=0.dp,movingRadius=PlicoMotion.CardRadius,
                             )
-                            var liveMounted by remember(screenId){mutableStateOf(false)}
                             var livePainted by remember(screenId){mutableStateOf(false)}
-                            LaunchedEffect(settled){
-                                if(settled){liveMounted=true}
-                                else{liveMounted=false;livePainted=false}
-                            }
                             Box(Modifier.fillMaxSize()){
-                                // Keep TransitionNotePreview visible underneath while the warm WebView
-                                // fades in smoothly (alpha 0->1), avoiding any opaque flash on open.
+                                // Keep TransitionNotePreview visible underneath while the warm preloaded WebView
+                                // mounts immediately and fades in seamlessly on first paint (zero wait/stall).
                                 Box(morph.fillMaxSize().background(MaterialTheme.colorScheme.surface)){
                                     if(!livePainted)TransitionNotePreview(screenItem,folders)
                                 }
-                                if(settled&&liveMounted){
-                                    Editor(screenItem,folders,Modifier.fillMaxSize(),focusTitle==screenItem.id,
-                                        onBack={edits.flush();selected=null},onPatch={patch(screenItem.id,it)},onMove={action(screenItem,"move")},
-                                        onReminder={reminder(screenItem)},onDelete={action(screenItem,"delete")},onError=::error,
-                                        onAI={mode->reformat(screenItem,mode)},busy=reformatting==screenItem.id,
-                                        onNotice={msg->scope.launch{snackbar.showSnackbar(msg)}},
-                                        onDocumentReady={livePainted=true},transparentSurface=!livePainted)
-                                }
+                                Editor(screenItem,folders,Modifier.fillMaxSize(),focusTitle==screenItem.id,
+                                    onBack={edits.flush();selected=null},onPatch={patch(screenItem.id,it)},onMove={action(screenItem,"move")},
+                                    onReminder={reminder(screenItem)},onDelete={action(screenItem,"delete")},onError=::error,
+                                    onAI={mode->reformat(screenItem,mode)},busy=reformatting==screenItem.id,
+                                    onNotice={msg->scope.launch{snackbar.showSnackbar(msg)}},
+                                    onDocumentReady={livePainted=true},transparentSurface=!livePainted)
                             }
                         }
                     }else if(screenId==null){
-                        val list=remember(query,page,matches,entries){(if(query.isNotBlank()&&page!="bin")matches.orEmpty() else entries.filter {
+                        val list=remember(query,page,matches,entries,sortBy){(if(query.isNotBlank()&&page!="bin")matches.orEmpty() else entries.filter {
                             (page=="bin" || it.trashedAt==null) && it.kind!="folder"&&when(page){
                                 "bin"->it.trashedAt!=null&&(query.isBlank()||(it.title+" "+it.body).contains(query.trim(),ignoreCase=true))
                                 "archive"->it.archived
@@ -776,7 +822,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit) {
                             PhIcon(R.drawable.ph_text_align_left,modifier=Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                         Column(Modifier.weight(1f)){
-                            Text(if(candidate.mode=="snippet")"Review snippet" else "Review revision",fontFamily=PlicoDisplayFont,fontSize=21.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface)
+                            Text(if(candidate.mode=="snippet")"Review summary" else if(candidate.mode=="table")"Review table" else "Review revision",fontFamily=PlicoDisplayFont,fontSize=21.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface)
                             Text("${candidate.originalWords} → ${candidate.revisedWords} words",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -987,11 +1033,11 @@ private fun WorkspaceContent(
     val grouped=query.isBlank()&&(page=="all"||currentFolder!=null)
     val noteItems=remember(items){items.filter{it.kind=="note"}}
     val todoItems=remember(items){items.filter{it.kind=="todo"}}
-    val displayItems=if(grouped)noteItems+todoItems else items
+    val displayItems=if(grouped)todoItems+noteItems else items
     LaunchedEffect(focusTodo,items.size){
         if(focusTodo!=null){
             val index=displayItems.indexOfFirst{it.id==focusTodo}
-            if(index>=0)gridState.animateScrollToItem(titleEntries+index+if(grouped)2 else 0)
+            if(index>=0)gridState.animateScrollToItem(titleEntries+index+if(grouped)1 else 0)
         }
     }
     val backdropInk=Color.White
@@ -1122,28 +1168,8 @@ private fun WorkspaceContent(
             }
             }
             if(grouped){
-                item(key="notes-header",span={GridItemSpan(maxLineSpan)}){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                        Box(Modifier.size(34.dp).clip(PlicoSquircle(11.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
-                            PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Text("Notes",fontFamily=PlicoDisplayFont,fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=backdropInk,modifier=Modifier.weight(1f))
-                        MotionIconButton(onClick={onCreate("note")}){PhIcon(R.drawable.ph_plus,"Add note",tint=backdropInk)}
-                    }
-                }
-                if(noteItems.isEmpty())item(key="notes-empty",span={GridItemSpan(maxLineSpan)}){
-                    Column(Modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(20.dp)).clickable{onCreate("note")}.padding(vertical=26.dp,horizontal=18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(26.dp))
-                        Text("No notes yet",fontFamily=PlicoDisplayFont,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onSurface)
-                        Row(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            Text("Write a note",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onPrimaryContainer,fontWeight=FontWeight.SemiBold)
-                            PhIcon(R.drawable.ph_plus,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(14.dp))
-                        }
-                    }
-                }else drawItems(noteItems)
                 item(key="todos-header",span={GridItemSpan(maxLineSpan)}){
-                    Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=10.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=2.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
                         Box(Modifier.size(34.dp).clip(PlicoSquircle(11.dp)).background(MaterialTheme.colorScheme.secondaryContainer),contentAlignment=Alignment.Center){
                             PhIcon(R.drawable.ph_list_checks,tint=MaterialTheme.colorScheme.onSecondaryContainer,modifier=Modifier.size(18.dp))
                         }
@@ -1167,6 +1193,26 @@ private fun WorkspaceContent(
                     }
                 }
                 drawItems(todoItems)
+                item(key="notes-header",span={GridItemSpan(maxLineSpan)}){
+                    Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=10.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.size(34.dp).clip(PlicoSquircle(11.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
+                            PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text("Notes",fontFamily=PlicoDisplayFont,fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=backdropInk,modifier=Modifier.weight(1f))
+                        MotionIconButton(onClick={onCreate("note")}){PhIcon(R.drawable.ph_plus,"Add note",tint=backdropInk)}
+                    }
+                }
+                if(noteItems.isEmpty())item(key="notes-empty",span={GridItemSpan(maxLineSpan)}){
+                    Column(Modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(20.dp)).clickable{onCreate("note")}.padding(vertical=26.dp,horizontal=18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(26.dp))
+                        Text("No notes yet",fontFamily=PlicoDisplayFont,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onSurface)
+                        Row(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            Text("Write a note",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onPrimaryContainer,fontWeight=FontWeight.SemiBold)
+                            PhIcon(R.drawable.ph_plus,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(14.dp))
+                        }
+                    }
+                }else drawItems(noteItems)
             }else drawItems(displayItems)
             if(items.isEmpty()&&(query.isNotBlank()||(page=="archive"||page=="bin")))item(span={GridItemSpan(maxLineSpan)}){
                 Text(if(query.isNotBlank())"No matching items" else if(page=="bin")"Your bin is empty. Notes stay here for 15 days." else "Your archive is empty",Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1198,12 +1244,15 @@ private fun WorkspaceContent(
 @Composable
 private fun AddButton(page:String,onCreate:(String)->Unit,primary:Boolean){
     var expanded by remember{mutableStateOf(false)}
+    val isDark=LocalPlicoDark.current
     val click= { when(page){"todos"->onCreate("todo");"notes"->onCreate("note");else->expanded=true} }
     val label=if(primary)"Add" else when(page){"todos"->"Add todo";"notes"->"Add note";else->"Add item"}
+    val bg=if(primary&&!isDark)Color.White else if(primary)MaterialTheme.colorScheme.primary else Color.Transparent
+    val fg=if(primary&&!isDark)Color(0xFF1D4ED8) else if(primary)MaterialTheme.colorScheme.onPrimary else Color.White
     Box{
-        MotionAction(onClick=click,primary=primary){
-            PhIcon(R.drawable.ph_plus,tint=if(primary)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,modifier=Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp));Text(label,color=if(primary)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Medium)
+        MotionAction(onClick=click,primary=primary,containerColor=if(primary)bg else null){
+            PhIcon(R.drawable.ph_plus,tint=fg,modifier=Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp));Text(label,color=fg,fontWeight=FontWeight.SemiBold)
         }
         DropdownMenu(expanded,{expanded=false},shape=PlicoSquircle(18.dp),shadowElevation=2.dp,tonalElevation=0.dp,containerColor=MaterialTheme.colorScheme.surfaceContainerLow,border=BorderStroke(.75.dp,MaterialTheme.colorScheme.outline.copy(alpha=.65f))){
             DropdownMenuItem(text={Text("New note")},leadingIcon={PhIcon(R.drawable.ph_file_text)},onClick={expanded=false;onCreate("note")})
@@ -1406,7 +1455,12 @@ private fun Editor(item:Item,folders:List<Item>,modifier:Modifier,focusTitle:Boo
             if(item.kind!="folder")Box{
                 MotionIconButton(enabled=!busy,onClick={formatMenu=true}){PhIcon(R.drawable.ph_text_align_left,"Reformat text")}
                 DropdownMenu(formatMenu,{formatMenu=false},shape=PlicoSquircle(18.dp),shadowElevation=2.dp,tonalElevation=0.dp,containerColor=MaterialTheme.colorScheme.surfaceContainerLow,border=BorderStroke(.75.dp,MaterialTheme.colorScheme.outline.copy(alpha=.65f))){
-                    listOf("format" to "Reformat text","restructure" to "Organise text","simplify" to "Simplify & clarify","snippet" to "Generate snippet","offline" to "Tidy spacing (offline)").forEach{(mode,label)->DropdownMenuItem(text={Text(label)},leadingIcon={PhIcon(R.drawable.ph_text_align_left)},onClick={formatMenu=false;onAI(mode)})}
+                    listOf(
+                        Triple("restructure","Clean & organize",R.drawable.ph_list_checks),
+                        Triple("table","Make table",R.drawable.ph_table),
+                        Triple("snippet","Summarize",R.drawable.ph_file_text),
+                        Triple("offline","Tidy spacing (offline)",R.drawable.ph_text_align_left),
+                    ).forEach{(mode,label,icon)->DropdownMenuItem(text={Text(label)},leadingIcon={PhIcon(icon)},onClick={formatMenu=false;onAI(mode)})}
                 }
             }
             if(item.kind=="todo")MotionIconButton(onClick=onReminder){PhIcon(if(item.reminder!=null)R.drawable.ph_bell_fill else R.drawable.ph_bell,"Reminder")}
@@ -1733,12 +1787,6 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
     val notifyGranted=Build.VERSION.SDK_INT<33||context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED
     val exactGranted=Build.VERSION.SDK_INT<31||context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms()
     val sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
-    val blockSheetDrag=remember {
-        object:NestedScrollConnection {
-            override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset = available.copy(x=0f)
-            override suspend fun onPostFling(consumed:Velocity,available:Velocity):Velocity = available.copy(x=0f)
-        }
-    }
     ModalBottomSheet(
         onDismissRequest=onDismiss,
         sheetState=sheetState,
@@ -1746,12 +1794,12 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
         containerColor=MaterialTheme.colorScheme.surface,
     ){
         Column(
-            Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=28.dp).navigationBarsPadding().imePadding().nestedScroll(blockSheetDrag).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=28.dp).navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()),
             verticalArrangement=Arrangement.spacedBy(12.dp),
         ){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("Settings",fontFamily=PlicoDisplayFont,fontSize=26.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface,modifier=Modifier.weight(1f))
-                TextButton(onClick=onDismiss){Text("Done")}
+                Text("Swipe down to close",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             SettingsSection(R.drawable.ph_sun,MaterialTheme.colorScheme.onPrimaryContainer,MaterialTheme.colorScheme.primaryContainer,"Appearance","Choose light, dark, or match your device."){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){

@@ -41,7 +41,9 @@ function convertAsideCallouts(markdown: string): string {
  * callouts into Plico `:::callout` blocks outside code blocks/inline code.
  */
 export function normalizeIncomingMarkdown(markdown: string): string {
-  const withCallouts = convertAsideCallouts(markdown.replace(/\r\n/g, "\n"));
+  // Normalize CRLF and non-breaking spaces from Notion/web clipboards so block prefixes always parse.
+  const normalizedSpaces = markdown.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
+  const withCallouts = convertAsideCallouts(normalizedSpaces);
   if (!withCallouts.includes("\\")) return withCallouts;
   const lines = withCallouts.split("\n");
   let fence: string | null = null;
@@ -75,31 +77,34 @@ export function normalizeIncomingMarkdown(markdown: string): string {
 /**
  * Detects when clipboard plain text contains Markdown syntax that is NOT
  * already represented by semantic HTML tags (e.g., copying Markdown from chat
- * apps or Notion `<aside>` callouts wrapped as plain text).
+ * apps or Notion `<aside>` / `<p>` wrappers containing literal Markdown symbols).
  */
 export function shouldPreferMarkdownPaste(plain: string, html: string): boolean {
   if (!plain) return false;
-  const hasAside = /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(plain);
+  const cleaned = plain.replace(/\u00a0/g, " ");
+  const hasAside = /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(cleaned);
   if (hasAside && !/<aside\b/i.test(html || "")) return true;
-  const hasBlockMd = /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s+\[[ xX]\]\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(plain);
-  const hasInlineMd = /\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|==[^=\n]+==|\[[^\]\n]+\]\((?:https?:|mailto:|attachment:)[^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|`[^`\n]+`/.test(plain);
+  const hasBlockMd = /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s+\[[ xX]\]\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(cleaned);
+  const hasInlineMd = /\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^\s*](?:[^*\n]*[^\s*])?\*(?!\*)|~~[^~\n]+~~|==[^=\n]+==|\[[^\]\n]+\]\((?:https?:|mailto:|attachment:)[^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|`[^`\n]+`/.test(cleaned);
   if (!hasBlockMd && !hasInlineMd) return false;
   if (!html) return true;
 
   // Check whether the HTML actually rendered the corresponding markdown constructs.
-  const missingBold = /\*\*[^*\n]+\*\*|__[^_\n]+__/.test(plain) && !/<(?:strong|b)\b/i.test(html);
-  const missingHeading = /^\s{0,3}#{1,6}\s/m.test(plain) && !/<h[1-6]\b/i.test(html);
-  const missingTask = /^\s{0,3}[-+*]\s+\[[ xX]\]\s/m.test(plain) && !/<input\b[^>]*type=["']?checkbox/i.test(html);
-  const missingCode = /```|~~~/.test(plain) && !/<pre\b/i.test(html);
-  const missingInlineCode = /`[^`\n]+`/.test(plain) && !/<code\b/i.test(html);
-  const missingStrike = /~~[^~\n]+~~/.test(plain) && !/<(?:s|del|strike)\b/i.test(html);
-  const missingQuote = /^\s{0,3}>\s/m.test(plain) && !/<blockquote\b/i.test(html);
-  const missingLink = /\[[^\]\n]+\]\((?:https?:|mailto:|attachment:)[^)\n]+\)/.test(plain) && !/<a\b/i.test(html);
-  const missingList = /^\s{0,3}(?:[-+*]|\d+\.)\s/m.test(plain) && !/<(?:ul|ol)\b/i.test(html);
-  const missingTable = /^\|.*\|\s*$/m.test(plain) && !/<table\b/i.test(html);
+  const missingBold = /\*\*[^*\n]+\*\*|__[^_\n]+__/.test(cleaned) && !/<(?:strong|b)\b/i.test(html);
+  const missingItalic = /(?<!\*)\*[^\s*](?:[^*\n]*[^\s*])?\*(?!\*)/.test(cleaned) && !/<(?:em|i)\b/i.test(html);
+  const missingHeading = /^\s{0,3}#{1,6}\s/m.test(cleaned) && !/<h[1-6]\b/i.test(html);
+  const missingTask = /^\s{0,3}[-+*]\s+\[[ xX]\]\s/m.test(cleaned) && !/<input\b[^>]*type=["']?checkbox/i.test(html);
+  const missingCode = /```|~~~/.test(cleaned) && !/<pre\b/i.test(html);
+  const missingInlineCode = /`[^`\n]+`/.test(cleaned) && !/<code\b/i.test(html);
+  const missingStrike = /~~[^~\n]+~~/.test(cleaned) && !/<(?:s|del|strike)\b/i.test(html);
+  const missingQuote = /^\s{0,3}>\s/m.test(cleaned) && !/<blockquote\b/i.test(html);
+  const missingLink = /\[[^\]\n]+\]\((?:https?:|mailto:|attachment:)[^)\n]+\)/.test(cleaned) && !/<a\b/i.test(html);
+  const missingList = /^\s{0,3}(?:[-+*]|\d+\.)\s/m.test(cleaned) && !/<(?:ul|ol)\b/i.test(html);
+  const missingTable = /^\|.*\|\s*$/m.test(cleaned) && !/<table\b/i.test(html);
 
   return (
     missingBold ||
+    missingItalic ||
     missingHeading ||
     missingTask ||
     missingCode ||

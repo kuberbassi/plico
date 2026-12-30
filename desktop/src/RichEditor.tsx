@@ -48,6 +48,7 @@ export type ActiveMarks = { bold?: boolean; italic?: boolean; strike?: boolean; 
 export type RichEditorApi = {
   insertAttachment: (name: string, mime: string, label: string) => void;
   command: (action: EditorAction) => void;
+  getSelectionText: () => string;
   flush: () => void;
 };
 
@@ -277,14 +278,19 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         setGutter(prev => prev?.from === blk.from && prev.top === rect.top && prev.left === rect.left && prev.isCard === isCard ? prev : { from: blk.from, top: rect.top, left: rect.left, dom: blk.element, isTask: blk.isTask, isCard });
       }
     }
+    const nativeToolbar = document.documentElement.classList.contains("native-toolbar");
     const hasSelection = !current.empty && editor.isFocused;
+    document.body.classList.toggle("has-native-selection", nativeToolbar && hasSelection);
     if (hasSelection !== lastHasSelection.current) {
       lastHasSelection.current = hasSelection;
       latest.current.onSelectionActiveChange?.(hasSelection);
     }
-    const nativeToolbar = document.documentElement.classList.contains("native-toolbar");
     if (!current.empty) {
       hideSlash();
+      // On Android, dismiss the link popover if the user drags selection handles so nothing overlaps.
+      if (nativeToolbar) {
+        setLink(null);
+      }
       // On Android, the native pill bar handles formatting without colliding with Android's Copy/Paste menu.
       if (nativeToolbar || !editor.isFocused || editor.isActive("codeBlock")) {
         setSelection(null);
@@ -484,7 +490,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     ],
     content:initialContent,
     contentType:"markdown",
-    autofocus:autoFocus?"end":false,
+    autofocus:autoFocus?"start":false,
     immediatelyRender:false,
     editorProps:{
       attributes:{class:"document-content","aria-label":"Note content","data-testid":"rich-editor",spellcheck:"true"},
@@ -501,12 +507,13 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         const text=clipboard.getData("text/plain");
         const html=clipboard.getData("text/html");
         const current=editorRef.current;
-        // Notion-style link paste: wrap selected text in URL, or prettify raw URLs when pasting plain URL lines.
-        if(current&&text&&isSingleHttpUrl(text)&&!current.state.selection.empty){
-          current.chain().focus().extendMarkRange("link").setLink({href:text.trim()}).run();
+        // Notion-style link paste: wrap selected text in URL (desktop & mobile), or prettify raw URL lines.
+        const trimmedText=(text||"").trim();
+        if(current&&trimmedText&&isSingleHttpUrl(trimmedText)&&!current.state.selection.empty){
+          current.chain().focus().extendMarkRange("link").setLink({href:trimmedText}).run();
           return true;
         }
-        const rawUrls=text&&(!html||!/<a\b[^>]*>[^<]*[a-z]/i.test(html)||new RegExp("^\\s*https?://","i").test(text.trim()))?parseRawUrlLines(text):null;
+        const rawUrls=text&&(!html||!/<a\b[^>]*>[^<]*[a-z]/i.test(html)||new RegExp("^\\s*https?://","i").test(trimmedText))?parseRawUrlLines(text):null;
         if(current&&rawUrls&&!html.includes("<a")){
           if(rawUrls.length===1){
             const url=rawUrls[0];
@@ -542,12 +549,36 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         const current=editorRef.current;
         if(current&&href){
           event.preventDefault();
-          current.chain().setTextSelection(pos).extendMarkRange("link").run();
-          const {from,to}=current.state.selection;
+          const nativeToolbar=document.documentElement.classList.contains("native-toolbar");
+          // Compute exact mark range without leaving an active selection on Android, which would
+          // trigger teardrop handles + native Define/Cut/Copy/Paste bar right on top of the link card.
+          let from=pos, to=pos;
+          try {
+            const $p=current.state.doc.resolve(Math.min(pos,current.state.doc.content.size));
+            const linkMark=current.state.schema.marks.link;
+            const after=$p.parent.childAfter($p.parentOffset);
+            const before=$p.parent.childBefore($p.parentOffset);
+            const hit=after.node&&linkMark&&after.node.marks.some(m=>m.type===linkMark)?after
+              :before.node&&linkMark&&before.node.marks.some(m=>m.type===linkMark)?before:null;
+            if(hit?.node){
+              from=$p.start()+hit.offset;
+              to=from+hit.node.nodeSize;
+            }
+          } catch { /* fall back to click pos */ }
+          if(from===to){
+            current.chain().setTextSelection(pos).extendMarkRange("link").run();
+            from=current.state.selection.from;
+            to=current.state.selection.to;
+            if(nativeToolbar) current.chain().setTextSelection(from).run();
+          } else if(nativeToolbar) {
+            current.chain().setTextSelection(from).run();
+          } else {
+            current.chain().setTextSelection({from,to}).run();
+          }
           setLinkCopied(false);
           setSelection(null);
           setColorMenu(null);
-          setLink({value:href,label:current.state.doc.textBetween(from,to),range:{from,to},position:positionAt(current,from,true,340,56),mode:"view"});
+          setLink({value:href,label:current.state.doc.textBetween(from,to)||target.textContent||"",range:{from,to},position:positionAt(current,from,true,340,56),mode:"view"});
           return true;
         }
         return false;
@@ -595,6 +626,11 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     onCreate:({editor})=>{lastEmitted.current=value;editorRef.current=editor;latest.current.onReady?.({
       insertAttachment:(name,mime,label)=>insertAttachment(editor,name,mime,label),
       command:action=>performAction(editor,action),
+      getSelectionText:()=>{
+        const {from,to,empty}=editor.state.selection;
+        if(empty)return "";
+        return editor.state.doc.textBetween(from,to,"\n");
+      },
       flush:flushChange,
     });},
     onUpdate:({editor})=>{
@@ -870,7 +906,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       if(block){const rect=block.element.getBoundingClientRect();setGutter(previous=>previous?.from===block.from&&previous.top===rect.top&&previous.left===rect.left?previous:{from:block.from,top:rect.top,left:rect.left,dom:block.element,isTask:block.isTask});}
     }} onMouseLeave={()=>{scheduleGutterHide();}}>
     {dropLine&&createPortal(<div className="block-drop-line" style={{top:dropLine.top,left:dropLine.left,width:dropLine.width}}/>,document.body)}
-    {editor&&gutter&&!slash&&!context&&gutter.top>=getHeaderBottom()-4&&gutter.top<=window.innerHeight-28&&(gutter.left>=56||document.documentElement.classList.contains("native-toolbar"))&&createPortal(<div className="block-gutter" style={{top:gutter.top+(gutter.isCard?12:0),left:document.documentElement.classList.contains("native-toolbar")?4:(gutter.left-60)}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
+    {editor&&gutter&&!link&&!selection&&!slash&&!context&&gutter.top>=getHeaderBottom()-4&&gutter.top<=window.innerHeight-28&&(gutter.left>=56||document.documentElement.classList.contains("native-toolbar"))&&createPortal(<div className="block-gutter" style={{top:gutter.top+(gutter.isCard?12:0),left:document.documentElement.classList.contains("native-toolbar")?4:(gutter.left-60)}} onMouseEnter={cancelGutterHide} onMouseLeave={scheduleGutterHide}>
       <button className="gutter-add-btn" title="Insert block below" aria-label="Insert block below" onMouseDown={e=>e.preventDefault()} onClick={()=>{const node=editor.state.doc.nodeAt(gutter.from);if(node)editor.chain().insertContentAt(gutter.from+node.nodeSize,{type:"paragraph",content:[{type:"text",text:"/"}]},{updateSelection:true}).focus().run();}}><Plus size={17}/></button>
       <button
         type="button"

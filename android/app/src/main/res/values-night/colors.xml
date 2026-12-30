@@ -1,0 +1,12 @@
+<resources>
+    <color name="widget_bg">#18181B</color>
+    <color name="widget_border">#2E2E35</color>
+    <color name="widget_row_bg">#222227</color>
+    <color name="widget_text">#F4F4F6</color>
+    <color name="widget_text_muted">#A1A1AA</color>
+    <color name="widget_accent">#386EED</color>
+    <color name="widget_badge_bg">#252B3B</color>
+    <color name="widget_badge_text">#93B4FD</color>
+    <color name="widget_check_done">#4FD1A5</color>
+    <color name="widget_check_border">#71717A</color>
+</resources>

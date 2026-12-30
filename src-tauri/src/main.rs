@@ -57,7 +57,7 @@ struct SyncSchedule {
     force_now: bool,
     idle_step: usize,
     backoff_step: usize,
-    backoff_override_secs: Option<u64>,
+    retry_at: Option<Instant>,
 }
 
 impl SyncSchedule {
@@ -76,7 +76,7 @@ impl SyncSchedule {
 
     fn record_success(&mut self, had_activity: bool) {
         self.backoff_step = 0;
-        self.backoff_override_secs = None;
+        self.retry_at = None;
         if had_activity {
             self.idle_step = 0;
         } else if self.idle_step + 1 < ADAPTIVE_POLL_SECS.len() {
@@ -84,37 +84,47 @@ impl SyncSchedule {
         }
     }
 
-    fn record_failure(&mut self, retry_after_secs: Option<u64>) {
+    fn record_failure(&mut self, now: Instant, retry_after_secs: Option<u64>) {
         let base = BACKOFF_POLL_SECS[self.backoff_step.min(BACKOFF_POLL_SECS.len() - 1)];
         if self.backoff_step + 1 < BACKOFF_POLL_SECS.len() {
             self.backoff_step += 1;
         }
-        self.backoff_override_secs = Some(retry_after_secs.map(|s| s.clamp(5, 1800)).unwrap_or(base).max(base.min(1800)));
+        let wait_secs = retry_after_secs
+            .map(|s| s.clamp(5, 1800))
+            .unwrap_or(base)
+            .max(base.min(1800));
+        self.retry_at = Some(now + Duration::from_secs(wait_secs));
     }
 
     fn current_poll_duration(&self) -> Duration {
-        if let Some(secs) = self.backoff_override_secs {
-            return Duration::from_secs(secs);
-        }
         Duration::from_secs(ADAPTIVE_POLL_SECS[self.idle_step.min(ADAPTIVE_POLL_SECS.len() - 1)])
     }
 
     /// Returns `None` when a sync should run right now, or `Some(wait)` for how long to sleep.
+    /// Edits during backoff keep `dirty_since` intact without starving/resetting `retry_at`.
     fn next_wait(&mut self, connected: bool, now: Instant) -> Option<Duration> {
         if !connected {
             self.dirty_since = None;
             self.last_edit = None;
             self.force_now = false;
+            self.retry_at = None;
             return Some(SYNC_POLL_OFFLINE);
         }
         if self.force_now {
             self.force_now = false;
             self.dirty_since = None;
             self.last_edit = None;
+            self.retry_at = None;
             return None;
         }
-        if self.backoff_override_secs.is_some() {
-            return Some(self.current_poll_duration());
+        if let Some(deadline) = self.retry_at {
+            if now >= deadline {
+                self.retry_at = None;
+                self.dirty_since = None;
+                self.last_edit = None;
+                return None;
+            }
+            return Some(deadline.saturating_duration_since(now));
         }
         if let (Some(first), Some(last)) = (self.dirty_since, self.last_edit) {
             let quiet_elapsed = now.saturating_duration_since(last);
@@ -866,7 +876,7 @@ fn main() {
                             let err = response["error"].as_str().unwrap_or("");
                             let retry = parse_retry_after_from_err(err);
                             if let Ok(mut sched) = state.sync_schedule.lock() {
-                                sched.record_failure(retry);
+                                sched.record_failure(Instant::now(), retry);
                             }
                         }
                     }
@@ -1031,10 +1041,13 @@ mod sync_tests {
         sched.record_success(true);
         assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(120)));
 
-        // Backoff progression + Retry-After clamp.
-        sched.record_failure(None);
+        // Backoff progression + Retry-After clamp (and edits during backoff never starve retry_at).
+        sched.record_failure(t0, None);
         assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(30)));
-        sched.record_failure(Some(240));
+        sched.mark_dirty(t0 + Duration::from_secs(10));
+        assert_eq!(sched.next_wait(true, t0 + Duration::from_secs(10)), Some(Duration::from_secs(20)));
+        assert_eq!(sched.next_wait(true, t0 + Duration::from_secs(30)), None);
+        sched.record_failure(t0, Some(240));
         assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(240)));
         assert_eq!(
             parse_retry_after_from_err("Google Drive rate limit reached (HTTP 429). retry_after=90"),

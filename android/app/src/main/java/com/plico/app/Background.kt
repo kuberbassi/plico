@@ -382,9 +382,10 @@ object Drive {
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!Drive.enabled(applicationContext)) return@withContext Result.success()
+        if (runAttemptCount >= 4) return@withContext Result.failure()
         val prefs = applicationContext.getSharedPreferences("plico", Context.MODE_PRIVATE)
         if (prefs.getLong("sync_backoff_until_ms", 0L) > System.currentTimeMillis()) {
-            return@withContext Result.success()
+            return@withContext Result.retry()
         }
         try {
             Drive.sync(applicationContext)
@@ -392,17 +393,28 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.success()
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
+            val isAuthError = msg.contains("HTTP 401") ||
+                msg.contains("invalid_grant", true) ||
+                msg.contains("authorization expired", true) ||
+                msg.contains("Connect Google Drive first", true)
+            if (isAuthError) {
+                prefs.edit().remove("sync_backoff_until_ms").remove("sync_backoff_streak").apply()
+                return@withContext Result.failure()
+            }
             if (msg.contains("rate limit", true) || msg.contains("HTTP 429") || msg.contains("HTTP 403")) {
                 val streak = (prefs.getInt("sync_backoff_streak", 0) + 1).coerceAtMost(6)
                 val steps = longArrayOf(60L, 120L, 300L, 600L, 1200L, 1800L)
-                val waitMs = steps[streak - 1] * 1000L
+                val retryAfter = Regex("retry_after=(\\d+)").find(msg)?.groupValues?.get(1)?.toLongOrNull()
+                val waitSecs = maxOf(steps[streak - 1], (retryAfter ?: 0L).coerceIn(5L, 1800L))
                 prefs.edit()
                     .putInt("sync_backoff_streak", streak)
-                    .putLong("sync_backoff_until_ms", System.currentTimeMillis() + waitMs)
+                    .putLong("sync_backoff_until_ms", System.currentTimeMillis() + waitSecs * 1000L)
                     .apply()
-                return@withContext Result.success()
+                return@withContext Result.retry()
             }
             Result.retry()
+        } finally {
+            TodoWidgetProvider.refresh(applicationContext)
         }
     }
 }

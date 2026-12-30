@@ -126,7 +126,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             .background(
                 Brush.verticalGradient(
                     if (isDark) listOf(Color(0xFF162354), Color(0xFF1E3375), Color(0xFF2A4699))
-                    else listOf(Color(0xFF2D55E8), Color(0xFF446EF2), Color(0xFF6D92FA))
+                    else listOf(Color(0xFF3259E6), Color(0xFF4872F2), Color(0xFF7397FB))
                 )
             )
     ) {
@@ -134,7 +134,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isDark) listOf(Color(0x661C3178), Color.Transparent)
-                    else listOf(Color(0x881F43CC), Color.Transparent),
+                    else listOf(Color(0x882447D1), Color.Transparent),
                     center = Offset(size.width * 0.08f, size.height * 0.08f),
                     radius = size.height * 0.85f,
                 ),
@@ -144,7 +144,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isDark) listOf(Color(0x882F4CA8), Color.Transparent)
-                    else listOf(Color(0x998FB2FF), Color.Transparent),
+                    else listOf(Color(0x9994B6FF), Color.Transparent),
                     center = Offset(size.width * 0.50f, size.height * 1.02f),
                     radius = size.height * 0.85f,
                 ),
@@ -154,7 +154,7 @@ fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isDark) listOf(Color(0x66243D8F), Color.Transparent)
-                    else listOf(Color(0x706F95FD), Color.Transparent),
+                    else listOf(Color(0x70769BFC), Color.Transparent),
                     center = Offset(size.width * 0.94f, size.height * 0.22f),
                     radius = size.height * 0.78f,
                 ),
@@ -250,7 +250,7 @@ fun Modifier.tactilePress(source: InteractionSource, pressedScale: Float = Plico
     val pressed = source.collectIsPressedAsState()
     val scale = animateFloatAsState(
         targetValue = if (pressed.value) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = if (pressed.value) .85f else PlicoMotion.PressDamping, stiffness = if (pressed.value) Spring.StiffnessHigh else Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = if (pressed.value) .9f else .68f, stiffness = if (pressed.value) 1400f else 620f),
         label = "Plico tactile press",
     )
     return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
@@ -277,7 +277,7 @@ fun SharedTransitionScope.noteMorph(
         .sharedBounds(
             sharedContentState = rememberSharedContentState("note/$id"),
             animatedVisibilityScope = visibility,
-            boundsTransform = BoundsTransform { _, _ -> spring(dampingRatio = .90f, stiffness = 680f) },
+            boundsTransform = BoundsTransform { _, _ -> spring(dampingRatio = .92f, stiffness = 820f) },
             resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
             clipInOverlayDuringTransition = OverlayClip(shape),
         )
@@ -328,25 +328,27 @@ fun MotionAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = true,
+    containerColor: Color? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     val interactions = remember { MutableInteractionSource() }
     val feedback = LocalHapticFeedback.current
     val shape = RoundedCornerShape(50)
+    val bg = containerColor ?: if (primary) MaterialTheme.colorScheme.primary else Color.Transparent
     Row(
         modifier.defaultMinSize(minHeight = 48.dp)
             .tactilePress(interactions)
             .then(
                 if (primary) Modifier.shadow(
-                    elevation = 2.5.dp,
+                    elevation = 3.dp,
                     shape = shape,
-                    ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = .24f),
-                    spotColor = MaterialTheme.colorScheme.primary.copy(alpha = .28f),
+                    ambientColor = if (containerColor != null) Color(0x280F172A) else MaterialTheme.colorScheme.primary.copy(alpha = .24f),
+                    spotColor = if (containerColor != null) Color(0x300F172A) else MaterialTheme.colorScheme.primary.copy(alpha = .28f),
                     clip = false,
                 ) else Modifier
             )
             .clip(shape)
-            .background(if (primary) MaterialTheme.colorScheme.primary else Color.Transparent)
+            .background(bg)
             .clickable(interactions, indication = null, role = Role.Button) {
                 feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

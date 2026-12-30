@@ -1,0 +1,4 @@
+<resources>
+    <string name="widget_todos_name">Plico Todos</string>
+    <string name="widget_todos_description">View your pending todos and check them off right from your home screen.</string>
+</resources>

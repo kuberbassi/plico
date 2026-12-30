@@ -15,9 +15,9 @@ import {
   Archive as ArchiveBox, ArrowLeft, Bell, BookOpenText, CaretDown, CaretRight,
   CheckSquare, Clock, DotsThree, DownloadSimple, FileText, Folder,
   FolderPlus, Gear, ListChecks, MagnifyingGlass, Plus, SidebarSimple, Star, TextAlignLeft,
-  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Sun, Moon, SquaresFour, Rows, DotsSixVertical,
+  TextAa, Trash, X, Copy, Scissors, ClipboardText, SelectionAll, ArrowCounterClockwise, Sun, Moon, SquaresFour, Rows, DotsSixVertical, Table as TableIcon,
 } from "@phosphor-icons/react";
-import type { EditorServices } from "./RichEditor";
+import type { EditorServices, RichEditorApi } from "./RichEditor";
 const RichEditor = lazy(() => import("./RichEditor").then(module => ({ default: module.RichEditor })));
 import "./fonts.css";
 import "./tokens.css";
@@ -152,6 +152,8 @@ function App() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const search = useRef<HTMLInputElement>(null);
   const noteTitle = useRef<HTMLInputElement>(null);
+  const workspaceScroll = useRef<HTMLDivElement>(null);
+  const editorApi = useRef<RichEditorApi | null>(null);
   const todoInputs = useRef(new Map<string, HTMLInputElement>());
   const queue = useRef(Promise.resolve());
   const editGeneration = useRef(0);
@@ -303,6 +305,7 @@ function App() {
   const select = (item: Item) => {
     if (item.trashedAt) return;
     setSelected(item.id); setMenu(null); update(item.id, { openedAt: Date.now() });
+    requestAnimationFrame(() => { if (workspaceScroll.current) workspaceScroll.current.scrollTop = 0; });
   };
   const create = async (kind: Kind, title = "", folderId = currentFolder?.id ?? null) => {
     busy.current++;
@@ -395,12 +398,45 @@ function App() {
   };
   const reformat = async (item: Item, mode: string) => {
     setMenu(null);
-    if (!settings?.geminiConfigured) { setModal({ kind: "settings" }); return; }
-    if (!item.body.trim()) { report("Write some note content before running AI formatting."); return; }
+    const selectedText = editorApi.current?.getSelectionText?.().trim() ?? "";
+    const targetText = mode === "table" && selectedText.length > 0 ? selectedText : item.body;
+    if (!targetText.trim()) { report("Write some note content before running AI formatting."); return; }
+    if (!settings?.geminiConfigured) {
+      if (mode === "table") {
+        setAiBusy(item.id);
+        try {
+          const tableMd = await core<string>("table_offline", { text: targetText });
+          const nextProposed = selectedText ? item.body.replace(selectedText, tableMd) : tableMd;
+          setModal({
+            kind: "revision",
+            id: item.id,
+            original: item.body,
+            proposed: nextProposed,
+            report: {
+              markdown: nextProposed,
+              mode: "table",
+              originalWords: item.body.trim().split(/\s+/).filter(Boolean).length,
+              revisedWords: nextProposed.trim().split(/\s+/).filter(Boolean).length,
+              preservedAttachments: 0, totalAttachments: 0,
+              preservedEmbeds: 0, totalEmbeds: 0,
+              preservedUrls: 0, totalUrls: 0,
+              preservedCodeBlocks: 0, totalCodeBlocks: 0,
+              autoRestored: 0,
+              warnings: ["Generated offline without Gemini. Add a Gemini API key in Settings for smart table extraction from mixed notes."],
+            },
+            tab: "revised",
+          });
+        } catch (error) { report(error); } finally { setAiBusy(null); }
+        return;
+      }
+      setModal({ kind: "settings" });
+      return;
+    }
     setAiBusy(item.id);
     try {
-      const result = await core<AiReviewReport>("gemini_review", { text: item.body, mode });
-      setModal({ kind: "revision", id: item.id, original: item.body, proposed: result.markdown, report: result, tab: "revised" });
+      const result = await core<AiReviewReport>("gemini_review", { text: targetText, mode });
+      const proposed = mode === "table" && selectedText ? item.body.replace(selectedText, result.markdown) : result.markdown;
+      setModal({ kind: "revision", id: item.id, original: item.body, proposed, report: { ...result, markdown: proposed }, tab: "revised" });
     } catch (error) { report(error); } finally { setAiBusy(null); }
   };
   const tidy = async (item: Item) => {
@@ -690,13 +726,13 @@ function App() {
               </div>
             </header>
 
-            <div className="workspace-scroll">
+            <div className="workspace-scroll" ref={workspaceScroll}>
               {activeItem ? (
                 <motion.article
                   className="document-page"
                   key={activeItem.id}
                   layoutId={"entry-" + activeItem.id}
-                  transition={{ layout: { type: "spring", stiffness: 300, damping: 31 }, opacity: { duration: 0.22 } }}
+                  transition={{ layout: { type: "spring", stiffness: 380, damping: 34 }, opacity: { duration: 0.16 } }}
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                 >
@@ -735,7 +771,7 @@ function App() {
                         {aiBusy === activeItem.id && <span>Reformatting...</span>}
                       </div>
                       <Suspense fallback={<div className="editor-loading" />}>
-                        <RichEditor key={activeItem.id} value={activeItem.body} onChange={body => update(activeItem.id, { body })} services={services} onReformat={() => reformat(activeItem, "format")} />
+                        <RichEditor key={activeItem.id} value={activeItem.body} onChange={body => update(activeItem.id, { body })} services={services} onReady={api => { editorApi.current = api; }} onReformat={() => reformat(activeItem, "restructure")} />
                       </Suspense>
                     </>
                   )}
@@ -792,6 +828,28 @@ function App() {
 
                   {grouped ? (
                     <div className="overview-grid">
+                      <section className="overview-todos">
+                        <div className="section-heading">
+                          <span className="section-icon todos-icon"><ListChecks size={20} weight="duotone" /></span>
+                          <h2>Todos</h2>
+                          <small>{todos.length}</small>
+                          {canAdd && <button className="icon small" aria-label="Add todo" title="Add todo" onClick={() => void create("todo")}><Plus size={18} /></button>}
+                        </div>
+                        {todos.length > 0 && (
+                          <div className="task-progress">
+                            <div className="task-progress-label">
+                              <span>{completedCount} of {todos.length} complete</span>
+                              <strong>{Math.round((completedCount / todos.length) * 100)}%</strong>
+                            </div>
+                            <div className="progress-track">
+                              <motion.div animate={{ width: `${(completedCount / todos.length) * 100}%` }} transition={{ type: "spring", stiffness: 380, damping: 36 }} />
+                            </div>
+                          </div>
+                        )}
+                        <div className="item-stack">{todos.map(item => renderItem(item, todos))}</div>
+                        {canAdd && <button className="stack-add" onClick={() => void create("todo")}><Plus size={18} />Add todo</button>}
+                        {!todos.length && !canAdd && <p className="empty-copy">No todos</p>}
+                      </section>
                       <section className="overview-notes">
                         <div className="section-heading">
                           <span className="section-icon notes-icon"><FileText size={20} weight="duotone" /></span>
@@ -807,28 +865,6 @@ function App() {
                             {canAdd && <span>Write a note <Plus size={14} /></span>}
                           </button>
                         )}
-                      </section>
-                      <section className="overview-todos">
-                        <div className="section-heading">
-                          <span className="section-icon todos-icon"><ListChecks size={20} weight="duotone" /></span>
-                          <h2>Todos</h2>
-                          <small>{todos.length}</small>
-                          {canAdd && <button className="icon small" aria-label="Add todo" title="Add todo" onClick={() => void create("todo")}><Plus size={18} /></button>}
-                        </div>
-                        {todos.length > 0 && (
-                          <div className="task-progress">
-                            <div className="task-progress-label">
-                              <span>{completedCount} of {todos.length} complete</span>
-                              <strong>{Math.round((completedCount / todos.length) * 100)}%</strong>
-                            </div>
-                            <div className="progress-track">
-                              <motion.div animate={{ width: `${(completedCount / todos.length) * 100}%` }} transition={{ type: "spring", stiffness: 340, damping: 35 }} />
-                            </div>
-                          </div>
-                        )}
-                        <div className="item-stack">{todos.map(item => renderItem(item, todos))}</div>
-                        {canAdd && <button className="stack-add" onClick={() => void create("todo")}><Plus size={18} />Add todo</button>}
-                        {!todos.length && !canAdd && <p className="empty-copy">No todos</p>}
                       </section>
                     </div>
                   ) : (
@@ -903,10 +939,9 @@ function App() {
               )}
               {menu.kind === "ai" && menuItem && (
                 <>
-                  <button onClick={() => reformat(menuItem, "format")}><TextAlignLeft size={18} />Reformat text</button>
-                  <button onClick={() => reformat(menuItem, "restructure")}><ListChecks size={18} />Organise text</button>
-                  <button onClick={() => reformat(menuItem, "simplify")}><TextAa size={18} />Simplify &amp; clarify</button>
-                  <button onClick={() => reformat(menuItem, "snippet")}><FileText size={18} />Generate snippet</button>
+                  <button onClick={() => reformat(menuItem, "restructure")}><ListChecks size={18} />Clean &amp; organize</button>
+                  <button onClick={() => reformat(menuItem, "table")}><TableIcon size={18} />Make table</button>
+                  <button onClick={() => reformat(menuItem, "snippet")}><FileText size={18} />Summarize</button>
                   <button onClick={() => tidy(menuItem)}><TextAlignLeft size={18} />Tidy spacing (offline)</button>
                 </>
               )}
@@ -995,7 +1030,7 @@ function App() {
                   const hasWarnings = !!r && r.warnings.length > 0;
                   return (
                     <>
-                      <h2>{r?.mode === "snippet" ? "Review snippet" : "Review revision"}</h2>
+                      <h2>{r?.mode === "snippet" ? "Review summary" : r?.mode === "table" ? "Review table" : "Review revision"}</h2>
                       {r && (
                         <div className="revision-meta">
                           <span className={`revision-badge ${hasWarnings ? "warn" : "ok"}`}>

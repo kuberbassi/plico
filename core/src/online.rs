@@ -546,6 +546,9 @@ fn check_drive_status(resp: &reqwest::blocking::Response, context: &str) -> Resu
         return Ok(());
     }
     let code = status.as_u16();
+    if code == 401 {
+        return Err("Google Drive authorization expired (HTTP 401). Please reconnect in Settings.".into());
+    }
     if code == 403 || code == 429 {
         let retry = parse_retry_after_secs(resp.headers())
             .map(|s| format!(" retry_after={s}"))
@@ -558,11 +561,16 @@ fn check_drive_status(resp: &reqwest::blocking::Response, context: &str) -> Resu
     Err(format!("Google Drive returned HTTP {code} while {context}.").into())
 }
 
-pub fn sync(store: &mut Store) -> Result<Value> {
-    let _sync = SYNC.lock().map_err(|_| "Sync lock failed")?;
+const MAX_LIST_PAGES: usize = 10;
+
+fn sync_with_endpoints(
+    store: &mut Store,
+    drive_base: &str,
+    upload_base: &str,
+    token: &str,
+    http: &Client,
+) -> Result<Value> {
     let started = Instant::now();
-    let http = client()?;
-    let token = access_token(store, &http)?;
     let device = match store.setting("device_id")? {
         Some(id) => sanitize_device_id(&id),
         None => {
@@ -574,13 +582,18 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     let own_name = format!("plico-{device}.json");
     let mut own_id = None;
     let mut page = String::new();
+    let mut pages_fetched = 0usize;
     let mut merged_peers = 0usize;
     let mut skipped_peers = 0usize;
     let mut list_requests = 0u64;
     let mut download_requests = 0u64;
     let mut upload_requests = 0u64;
     loop {
-        let mut request = http.get(DRIVE).bearer_auth(&token).query(&[
+        if pages_fetched >= MAX_LIST_PAGES {
+            return Err("Google Drive file list exceeded maximum pagination limit.".into());
+        }
+        pages_fetched += 1;
+        let mut request = http.get(drive_base).bearer_auth(token).query(&[
             ("spaces", "appDataFolder"),
             ("q", "trashed = false and name contains 'plico-'"),
             ("fields", "nextPageToken,files(id,name,size,modifiedTime)"),
@@ -619,8 +632,8 @@ pub fn sync(store: &mut Store) -> Result<Value> {
                 }
                 download_requests += 1;
                 let dl_resp = http
-                    .get(format!("{DRIVE}/{id}"))
-                    .bearer_auth(&token)
+                    .get(format!("{drive_base}/{id}"))
+                    .bearer_auth(token)
                     .query(&[("alt", "media")])
                     .send()?;
                 check_drive_status(&dl_resp, "downloading peer snapshot")?;
@@ -656,24 +669,33 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     let needs_upload = own_id.is_none() || merged_peers > 0 || prev_hash != local_hash;
     let mut uploaded = false;
     // Each device writes its own snapshot; simultaneous uploads cannot overwrite another device.
+    // On PATCH HTTP 404 (cached file deleted remotely), recreate cleanly. On 401/403/429/5xx,
+    // fail immediately without creating duplicate files.
     if needs_upload {
-        upload_requests += 1;
+        let mut should_create = own_id.is_none();
         if let Some(id) = own_id {
+            upload_requests += 1;
             let up_resp = http
-                .patch(format!("{UPLOAD}/{id}?uploadType=media"))
-                .bearer_auth(&token)
+                .patch(format!("{upload_base}/{id}?uploadType=media"))
+                .bearer_auth(token)
                 .header("Content-Type", "application/json")
-                .body(data)
+                .body(data.clone())
                 .send()?;
-            check_drive_status(&up_resp, "uploading local snapshot")?;
-        } else {
+            if up_resp.status().as_u16() == 404 {
+                should_create = true;
+            } else {
+                check_drive_status(&up_resp, "uploading local snapshot")?;
+            }
+        }
+        if should_create {
+            upload_requests += 1;
             let metadata =
                 json!({"name":own_name,"parents":["appDataFolder"],"mimeType":"application/json"});
             let boundary = format!("plico-{}", Uuid::new_v4());
             let body = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n{data}\r\n--{boundary}--\r\n");
             let up_resp = http
-                .post(format!("{UPLOAD}?uploadType=multipart"))
-                .bearer_auth(&token)
+                .post(format!("{upload_base}?uploadType=multipart"))
+                .bearer_auth(token)
                 .header(
                     "Content-Type",
                     format!("multipart/related; boundary={boundary}"),
@@ -681,6 +703,9 @@ pub fn sync(store: &mut Store) -> Result<Value> {
                 .body(body)
                 .send()?;
             check_drive_status(&up_resp, "creating local snapshot")?;
+            let created: Value = up_resp.json()?;
+            let created_id = require(&created, "id")?;
+            validate_drive_file_id(&created_id)?;
         }
         uploaded = true;
     }
@@ -708,6 +733,13 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     }))
 }
 
+pub fn sync(store: &mut Store) -> Result<Value> {
+    let _sync = SYNC.lock().map_err(|_| "Sync lock failed")?;
+    let http = client()?;
+    let token = access_token(store, &http)?;
+    sync_with_endpoints(store, DRIVE, UPLOAD, &token, &http)
+}
+
 fn hex_sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
@@ -716,4 +748,101 @@ fn hex_sha256(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    fn start_mock_server<F>(handler: F) -> (String, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&str, &str) -> (u16, String, Vec<(&'static str, &'static str)>) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        let handle = std::thread::spawn(move || {
+            listener.set_nonblocking(false).unwrap();
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = vec![0u8; 65536];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let (status, body, extra_headers) = handler(method, path);
+                let mut resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in extra_headers {
+                    resp.push_str(&format!("{k}: {v}\r\n"));
+                }
+                resp.push_str("\r\n");
+                resp.push_str(&body);
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn patch_404_recreates_while_429_does_not_duplicate_or_advance_hash() {
+        let dir = std::env::temp_dir().join(format!("plico-sync-test-{}", Uuid::new_v4()));
+        let mut store = Store::open(&dir).unwrap();
+        store.set_setting("device_id", "dev-12345678").unwrap();
+        store.call(json!({"op":"create","args":{"kind":"note","title":"A"}})).unwrap();
+
+        // 1) PATCH returns 429 -> must NOT POST multipart duplicate, must NOT advance hash.
+        let posts_429 = Arc::new(AtomicUsize::new(0));
+        let posts_clone = Arc::clone(&posts_429);
+        let (base, _t) = start_mock_server(move |method, path| {
+            if method == "GET" && path.starts_with("/drive") {
+                (200, json!({"files":[{"id":"file_12345678","name":"plico-dev-12345678.json","modifiedTime":"2026-01-01T00:00:00Z"}]}).to_string(), vec![])
+            } else if method == "PATCH" {
+                (429, json!({"error":"rate"}).to_string(), vec![("Retry-After", "45")])
+            } else if method == "POST" {
+                posts_clone.fetch_add(1, Ordering::SeqCst);
+                (200, json!({"id":"dup_12345678"}).to_string(), vec![])
+            } else {
+                (404, "{}".into(), vec![])
+            }
+        });
+        let http = client().unwrap();
+        let err = sync_with_endpoints(&mut store, &format!("{base}/drive"), &format!("{base}/upload"), "tok", &http).unwrap_err();
+        assert!(err.to_string().contains("429") && err.to_string().contains("retry_after=45"));
+        assert_eq!(posts_429.load(Ordering::SeqCst), 0);
+        assert!(store.setting("last_synced_hash").unwrap().unwrap_or_default().is_empty());
+
+        // 2) PATCH returns 404 -> MUST recreate once via POST and advance hash.
+        let posts_404 = Arc::new(AtomicUsize::new(0));
+        let posts_clone2 = Arc::clone(&posts_404);
+        let (base2, _t2) = start_mock_server(move |method, path| {
+            if method == "GET" && path.starts_with("/drive") {
+                (200, json!({"files":[{"id":"file_12345678","name":"plico-dev-12345678.json","modifiedTime":"2026-01-01T00:00:00Z"}]}).to_string(), vec![])
+            } else if method == "PATCH" {
+                (404, json!({"error":"not found"}).to_string(), vec![])
+            } else if method == "POST" {
+                posts_clone2.fetch_add(1, Ordering::SeqCst);
+                (200, json!({"id":"new_12345678"}).to_string(), vec![])
+            } else {
+                (404, "{}".into(), vec![])
+            }
+        });
+        let res = sync_with_endpoints(&mut store, &format!("{base2}/drive"), &format!("{base2}/upload"), "tok", &http).unwrap();
+        assert_eq!(res["uploaded"], true);
+        assert_eq!(posts_404.load(Ordering::SeqCst), 1);
+        assert!(!store.setting("last_synced_hash").unwrap().unwrap_or_default().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

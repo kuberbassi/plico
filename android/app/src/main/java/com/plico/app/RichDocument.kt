@@ -104,6 +104,15 @@ internal class DocumentController {
     fun flush() {
         if (ready && active) view?.evaluateJavascript("window.plicoEditor?.flush()",null)
     }
+
+    fun getSelectionText(onResult: (String) -> Unit) {
+        val web = view
+        if (!ready || !active || web == null) { onResult(""); return }
+        web.evaluateJavascript("window.plicoEditor?.getSelectionText()||''") { raw ->
+            val decoded = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
+            onResult(decoded.trim())
+        }
+    }
 }
 
 /**
@@ -159,6 +168,11 @@ internal object WarmEditorPool {
         preloadedDocId = docId
         preloadedRendered = false
         ctrl.resetForReuse(docId, markdown, isDark)
+    }
+
+    fun getSelectionText(onResult: (String) -> Unit) {
+        val ctrl = controller ?: run { onResult(""); return }
+        ctrl.getSelectionText(onResult)
     }
 
     fun acquire(
