@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { MotionConfig, motion } from "motion/react";
 import { Sun, Moon, ArrowLeft, GithubLogo, EnvelopeSimple, ShieldCheck, Scroll } from "@phosphor-icons/react";
 import { REPO_URL } from "./useLatestRelease";
+import { applySiteTheme, getInitialDark } from "./theme";
 
 const CREATOR_URL = "https://kuberbassi.com";
 const MAIL_URL = "mailto:me@kuberbassi.com";
@@ -19,17 +20,10 @@ export function LegalLayout({
   updated: string;
   children: ReactNode;
 }) {
-  const [dark, setDark] = useState<boolean>(() => {
-    const saved = document.documentElement.dataset.theme;
-    if (saved === "dark") return true;
-    if (saved === "light") return false;
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  });
+  const [dark, setDark] = useState<boolean>(getInitialDark);
 
   useEffect(() => {
-    const theme = dark ? "dark" : "light";
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("plico-site-theme", theme);
+    applySiteTheme(dark);
   }, [dark]);
 
   const year = new Date().getFullYear();

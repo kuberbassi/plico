@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Plico | Notes. Todos. Clarity.</title>
     <meta name="description" content="A fast, offline-first notes and todos app for Windows and Android with optional private Google Drive sync." />
     <meta name="author" content="Kuber Bassi" />
@@ -24,7 +24,7 @@
     <meta name="twitter:image" content="https://plico.kuberbassi.com/plico.png" />
 
     <meta name="theme-color" content="#5273f2" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#141826" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#162354" media="(prefers-color-scheme: dark)" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -56,7 +56,14 @@
     <script>
       try {
         const t = localStorage.getItem("plico-site-theme");
-        if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+        if (t === "dark" || t === "light") {
+          document.documentElement.dataset.theme = t;
+          const c = t === "dark" ? "#162354" : "#5273f2";
+          document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+            m.removeAttribute("media");
+            m.content = c;
+          });
+        }
       } catch {}
     </script>
   </head>

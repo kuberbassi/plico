@@ -21,6 +21,7 @@ import {
 import { InteractiveWorkspace } from "./components/InteractiveWorkspace";
 import { SlashPlayground } from "./components/SlashPlayground";
 import { REPO_URL, useLatestRelease } from "./useLatestRelease";
+import { applySiteTheme, getInitialDark } from "./theme";
 
 const SECURITY_URL = `${REPO_URL}/blob/main/SECURITY.md`;
 const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
@@ -28,18 +29,22 @@ const CREATOR_URL = "https://kuberbassi.com";
 const MAIL_URL = "mailto:me@kuberbassi.com";
 
 export function App() {
-  const [dark, setDark] = useState<boolean>(() => {
-    const saved = document.documentElement.dataset.theme;
-    if (saved === "dark") return true;
-    if (saved === "light") return false;
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  });
+  const [dark, setDark] = useState<boolean>(getInitialDark);
+  const [enableParallax, setEnableParallax] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 881px) and (hover: hover)").matches : false
+  );
 
   useEffect(() => {
-    const theme = dark ? "dark" : "light";
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("plico-site-theme", theme);
+    applySiteTheme(dark);
   }, [dark]);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 881px) and (hover: hover)");
+    const onChange = () => setEnableParallax(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const release = useLatestRelease();
   const isAndroid = release.preferredPlatform === "android";
@@ -170,7 +175,7 @@ export function App() {
 
             <motion.div
               className="hero-preview-wrap"
-              style={{ y: previewY, scale: previewScale }}
+              style={enableParallax ? { y: previewY, scale: previewScale } : undefined}
               initial={{ opacity: 0, y: 34 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ type: "spring", stiffness: 220, damping: 28, delay: 0.12 }}

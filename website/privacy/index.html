@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Privacy Policy | Plico</title>
     <meta name="description" content="Privacy Policy for Plico, an offline-first notes and todos app for Windows and Android by Kuber Bassi. Covers local SQLite storage, Google Drive appDataFolder sync, and Google API Limited Use compliance." />
     <meta name="author" content="Kuber Bassi" />
@@ -13,12 +13,19 @@
     <meta property="og:title" content="Privacy Policy | Plico" />
     <meta property="og:description" content="How Plico handles local storage, optional private Google Drive appDataFolder sync, and optional BYOK Gemini requests." />
     <meta name="theme-color" content="#5273f2" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#141826" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#162354" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/plico-mark.svg" />
     <script>
       try {
         const t = localStorage.getItem("plico-site-theme");
-        if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+        if (t === "dark" || t === "light") {
+          document.documentElement.dataset.theme = t;
+          const c = t === "dark" ? "#162354" : "#5273f2";
+          document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+            m.removeAttribute("media");
+            m.content = c;
+          });
+        }
       } catch {}
     </script>
   </head>

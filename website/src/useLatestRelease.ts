@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 export const REPO_URL = "https://github.com/kuberbassi/plico";
 export const RELEASES_LATEST_URL = `${REPO_URL}/releases/latest`;
 const LATEST_RELEASE_API = "https://api.github.com/repos/kuberbassi/plico/releases/latest";
+const RELEASE_CACHE_KEY = "plico-latest-release-v1";
+const RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const ALLOWED_DOWNLOAD_PREFIXES = [
   "https://github.com/kuberbassi/plico/releases/download/",
@@ -54,23 +56,58 @@ type GitHubReleasePayload = {
   assets?: GitHubAsset[];
 };
 
+type CachedRelease = {
+  ts: number;
+  status: "ready" | "unpublished";
+  data?: Partial<LatestReleaseState>;
+};
+
+function readCachedRelease(): CachedRelease | null {
+  try {
+    const raw = sessionStorage.getItem(RELEASE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedRelease;
+    if (!parsed || typeof parsed.ts !== "number" || Date.now() - parsed.ts > RELEASE_CACHE_TTL_MS) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRelease(entry: CachedRelease): void {
+  try {
+    sessionStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 export function useLatestRelease(): LatestReleaseState {
-  const [state, setState] = useState<LatestReleaseState>(() => ({
-    status: "loading",
-    tag: null,
-    releaseUrl: RELEASES_LATEST_URL,
-    windowsUrl: RELEASES_LATEST_URL,
-    windowsName: null,
-    windowsSize: null,
-    androidUrl: RELEASES_LATEST_URL,
-    androidName: null,
-    androidSize: null,
-    hasWindowsAsset: false,
-    hasAndroidAsset: false,
-    preferredPlatform: detectPreferredPlatform(),
-  }));
+  const [state, setState] = useState<LatestReleaseState>(() => {
+    const base: LatestReleaseState = {
+      status: "loading",
+      tag: null,
+      releaseUrl: RELEASES_LATEST_URL,
+      windowsUrl: RELEASES_LATEST_URL,
+      windowsName: null,
+      windowsSize: null,
+      androidUrl: RELEASES_LATEST_URL,
+      androidName: null,
+      androidSize: null,
+      hasWindowsAsset: false,
+      hasAndroidAsset: false,
+      preferredPlatform: detectPreferredPlatform(),
+    };
+    const cached = typeof window !== "undefined" ? readCachedRelease() : null;
+    if (!cached) return base;
+    if (cached.status === "unpublished") return { ...base, status: "unpublished" };
+    return { ...base, ...cached.data, status: "ready", preferredPlatform: base.preferredPlatform };
+  });
 
   useEffect(() => {
+    if (readCachedRelease()) return;
     let active = true;
     const controller = new AbortController();
 
@@ -81,6 +118,7 @@ export function useLatestRelease(): LatestReleaseState {
       .then(async (res) => {
         if (!active) return;
         if (res.status === 404) {
+          writeCachedRelease({ ts: Date.now(), status: "unpublished" });
           setState((prev) => ({ ...prev, status: "unpublished" }));
           return;
         }
@@ -111,9 +149,7 @@ export function useLatestRelease(): LatestReleaseState {
             ? winAsset.browser_download_url
             : null;
 
-        setState((prev) => ({
-          ...prev,
-          status: "ready",
+        const nextData: Partial<LatestReleaseState> = {
           tag,
           releaseUrl,
           windowsUrl: validWinUrl || releaseUrl,
@@ -125,7 +161,9 @@ export function useLatestRelease(): LatestReleaseState {
           androidSize: formatSize(androidAsset?.size),
           hasWindowsAsset: Boolean(validWinUrl),
           hasAndroidAsset: Boolean(androidAsset),
-        }));
+        };
+        writeCachedRelease({ ts: Date.now(), status: "ready", data: nextData });
+        setState((prev) => ({ ...prev, status: "ready", ...nextData }));
       })
       .catch(() => {
         if (!active) return;
