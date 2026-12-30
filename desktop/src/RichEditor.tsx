@@ -63,6 +63,7 @@ type Props = {
   onTableChange?: (active:boolean)=>void;
   onMarksChange?: (marks: ActiveMarks) => void;
   onSelectionActiveChange?: (hasSelection: boolean) => void;
+  onActiveLinkChange?: (info: { href: string; label: string; site: string } | null) => void;
 };
 
 type Range = {from: number; to: number};
@@ -158,18 +159,20 @@ function positionAt(editor: Editor, pos: number, above = false, estimatedWidth =
  * The editor is shared by the desktop WebView and the Android document surface.
  * Markdown remains the persistence format; edits happen against a rich document.
  */
-export function RichEditor({value,onChange,services,onReformat,onReady,onFocusChange,onTableChange,onMarksChange,onSelectionActiveChange,autoFocus}:Props) {
-  const latest = useRef({onChange,services,onReformat,onReady,onFocusChange,onTableChange,onMarksChange,onSelectionActiveChange});
-  latest.current = {onChange,services,onReformat,onReady,onFocusChange,onTableChange,onMarksChange,onSelectionActiveChange};
+export function RichEditor({value,onChange,services,onReformat,onReady,onFocusChange,onTableChange,onMarksChange,onSelectionActiveChange,onActiveLinkChange,autoFocus}:Props) {
+  const latest = useRef({onChange,services,onReformat,onReady,onFocusChange,onTableChange,onMarksChange,onSelectionActiveChange,onActiveLinkChange});
+  latest.current = {onChange,services,onReformat,onReady,onFocusChange,onTableChange,onMarksChange,onSelectionActiveChange,onActiveLinkChange};
   const initialContent = normalizeIncomingMarkdown(value);
   const lastEmitted = useRef(value);
   const lastMarksJson = useRef("");
   const lastHasSelection = useRef(false);
+  const lastActiveLinkJson = useRef("");
   const bubbleTimer = useRef<number | null>(null);
   const editorRef = useRef<Editor|null>(null);
   const [slash,setSlash] = useState<SlashState|null>(null);
   const slashRef = useRef<SlashState|null>(null);
   const [selection,setSelection] = useState<SelectionState|null>(null);
+  const [selectionLink,setSelectionLink] = useState<{href:string;label:string;from:number;to:number}|null>(null);
   const [activeIndex,setActiveIndex] = useState(0);
   const indexRef = useRef(0);
   const dismissed = useRef<Range|null>(null);
@@ -247,7 +250,34 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     };
     setTableTools(previous=>previous?.left===next.left&&previous.top===next.top?previous:next);
   };
+  const findLinkInSelection=(editor:Editor)=>{
+    const {from,to,empty}=editor.state.selection;
+    const linkType=editor.state.schema.marks.link;
+    if(!linkType)return null;
+    if(empty){
+      const href=String(editor.getAttributes("link").href??"");
+      if(!href)return null;
+      return {href,label:prettyLinkLabel(href),from,to};
+    }
+    let found:{href:string;label:string;from:number;to:number}|null=null;
+    editor.state.doc.nodesBetween(from,to,(node,pos)=>{
+      if(found||!node.isText)return;
+      const mark=node.marks.find(m=>m.type===linkType);
+      if(mark&&mark.attrs.href){
+        found={href:String(mark.attrs.href),label:node.text??prettyLinkLabel(String(mark.attrs.href)),from:pos,to:pos+node.nodeSize};
+      }
+    });
+    return found;
+  };
   const refreshMenus = (editor:Editor) => {
+    const activeLink=editor.isFocused?findLinkInSelection(editor):null;
+    const nextLinkInfo=activeLink?{href:activeLink.href,label:activeLink.label,site:detectLinkSite(activeLink.href)}:null;
+    const nextLinkJson=nextLinkInfo?JSON.stringify(nextLinkInfo):"";
+    if(nextLinkJson!==lastActiveLinkJson.current){
+      lastActiveLinkJson.current=nextLinkJson;
+      latest.current.onActiveLinkChange?.(nextLinkInfo);
+    }
+    setSelectionLink(activeLink);
     if (latest.current.onMarksChange) {
       const marks: ActiveMarks = {
         bold: editor.isActive("bold"),
@@ -578,7 +608,12 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
           setLinkCopied(false);
           setSelection(null);
           setColorMenu(null);
-          setLink({value:href,label:current.state.doc.textBetween(from,to)||target.textContent||"",range:{from,to},position:positionAt(current,from,true,340,56),mode:"view"});
+          const linkLabel=current.state.doc.textBetween(from,to)||target.textContent||"";
+          if(nativeToolbar){
+            latest.current.onActiveLinkChange?.({href,label:linkLabel,site:detectLinkSite(href)});
+            return true;
+          }
+          setLink({value:href,label:linkLabel,range:{from,to},position:positionAt(current,from,true,340,56),mode:"view"});
           return true;
         }
         return false;
@@ -770,7 +805,10 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
   };
   const saveLink=()=>{
     if(!editor||!link)return;
-    const href=link.value.trim();
+    let href=link.value.trim();
+    if(href&&!/^(?:https?:|mailto:|attachment:)/i.test(href)&&/^[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(href)){
+      href="https://"+href;
+    }
     if(href&&!/^(?:https?:|mailto:|attachment:)/i.test(href)){latest.current.services.report("Enter a valid web address.");return;}
     const chain=editor.chain().focus().setTextSelection(link.range);
     if(!href){chain.unsetLink().run();setLink(null);return;}
@@ -951,6 +989,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
       <footer><kbd>↑</kbd><kbd>↓</kbd> Navigate <kbd>Enter</kbd> Insert</footer>
     </div>,document.body)}
     {editor&&selection&&!link&&!slash&&!context&&createPortal(<div role="toolbar" aria-label="Text formatting" className="format-bubble" style={{left:selection.left,top:selection.top}} onMouseDown={e=>e.preventDefault()}>
+      <div className="format-bubble-row">
       {[
         {label:"Bold",icon:TextB,active:editor.isActive("bold"),run:()=>editor.chain().focus().toggleBold().run()},
         {label:"Italic",icon:TextItalic,active:editor.isActive("italic"),run:()=>editor.chain().focus().toggleItalic().run()},
@@ -961,6 +1000,23 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         {label:"Inline code",icon:Code,active:editor.isActive("code"),run:()=>editor.chain().focus().toggleCode().run()},
         {label:"Link",icon:LinkSimple,active:editor.isActive("link"),run:beginLink},
       ].map(mark=><button key={mark.label} title={mark.label} aria-label={mark.label} aria-pressed={mark.active} className={mark.active?"mark-active":""} onClick={mark.run}><mark.icon size={19}/></button>)}
+      </div>
+      {selectionLink&&<div className="format-bubble-link-strip">
+        <button type="button" className="format-bubble-link-open" title={selectionLink.href} onClick={()=>void latest.current.services.openLink(selectionLink.href,selectionLink.label)}>
+          <span className="link-popover-site" data-link-site={detectLinkSite(selectionLink.href)} aria-hidden="true"/>
+          <span className="format-bubble-link-url">{shortHost(selectionLink.href)}</span>
+          <ArrowSquareOut size={13}/>
+        </button>
+        <button type="button" className={`link-copy-btn${linkCopied?" copied":""}`} title="Copy URL" aria-label="Copy URL" onClick={()=>{void navigator.clipboard.writeText(selectionLink.href).then(()=>{setLinkCopied(true);window.setTimeout(()=>setLinkCopied(false),1500);}).catch(latest.current.services.report);}}>
+          {linkCopied?<><Check size={13}/><span>Copied</span></>:<Copy size={14}/>}
+        </button>
+        <button type="button" title="Edit link" aria-label="Edit link" onClick={()=>{
+          setLinkCopied(false);
+          setLink({value:selectionLink.href,label:editor.state.doc.textBetween(selectionLink.from,selectionLink.to)||selectionLink.label,range:{from:selectionLink.from,to:selectionLink.to},position:positionAt(editor,selectionLink.from,true,300,118),mode:"edit"});
+          setSelection(null);
+        }}><PencilSimple size={14}/></button>
+        <button type="button" title="Remove link" aria-label="Remove link" onClick={()=>{editor.chain().focus().setTextSelection({from:selectionLink.from,to:selectionLink.to}).extendMarkRange("link").unsetLink().run();setSelectionLink(null);}}><LinkBreak size={14}/></button>
+      </div>}
       {colorMenu&&<div className={`color-popover${selection.top>window.innerHeight-110?" above":""}`} role="menu" aria-label={colorMenu==="highlight"?"Highlight color":"Text color"}>
         {(colorMenu==="highlight"?HIGHLIGHT_SWATCHES:TEXT_SWATCHES).map(sw=><button
           key={sw.id}
@@ -1003,8 +1059,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         }}>
           <Rows size={15}/>
         </button>}
-        <button type="button" title="Copy URL" aria-label="Copy URL" onClick={()=>{void navigator.clipboard.writeText(link.value).then(()=>{setLinkCopied(true);window.setTimeout(()=>setLinkCopied(false),1400);}).catch(latest.current.services.report);}}>
-          {linkCopied?<Check size={15}/>:<Copy size={15}/>}
+        <button type="button" className={`link-copy-pill${linkCopied?" copied":""}`} title="Copy URL" aria-label="Copy URL" onClick={()=>{void navigator.clipboard.writeText(link.value).then(()=>{setLinkCopied(true);window.setTimeout(()=>setLinkCopied(false),1500);}).catch(latest.current.services.report);}}>
+          {linkCopied?<><Check size={14}/><span>Copied</span></>:<Copy size={15}/>}
         </button>
         <button type="button" title="Edit link & label" aria-label="Edit link" onClick={()=>setLink({...link,mode:"edit"})}>
           <PencilSimple size={15}/>

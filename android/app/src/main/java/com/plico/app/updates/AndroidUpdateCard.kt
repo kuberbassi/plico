@@ -17,6 +17,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,13 +61,21 @@ fun AndroidUpdateCard() {
     val scope = rememberCoroutineScope()
     val manager = remember(context) { AndroidUpdateManager(context) }
 
-    var release by remember { mutableStateOf<AndroidRelease?>(null) }
+    val knownUpdate by AndroidUpdateManager.availableUpdate.collectAsState()
+    var release by remember { mutableStateOf<AndroidRelease?>(knownUpdate) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
     var checking by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var lastCheckAtMs by remember { mutableLongStateOf(0L) }
-    var message by remember { mutableStateOf("Version v${BuildConfig.VERSION_NAME} • Checks for updates automatically.") }
+    var message by remember { mutableStateOf(knownUpdate?.let { "Plico v${it.version} is available." } ?: "Version v${BuildConfig.VERSION_NAME} • Checks for updates automatically.") }
     var isError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(knownUpdate) {
+        if (knownUpdate != null && release == null) {
+            release = knownUpdate
+            message = "Plico v${knownUpdate!!.version} is available."
+        }
+    }
 
     suspend fun installApk(apk: File) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !manager.canInstallPackages()) {
@@ -92,6 +102,7 @@ fun AndroidUpdateCard() {
             try {
                 val found = withContext(Dispatchers.IO) { manager.checkForUpdate() }
                 manager.recordSuccessfulCheck(found != null)
+                AndroidUpdateManager.setAvailableUpdate(found)
                 release = found
                 if (found == null) {
                     message = "You're on the latest version (v${BuildConfig.VERSION_NAME})."
@@ -126,6 +137,12 @@ fun AndroidUpdateCard() {
             } finally {
                 downloading = false
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (knownUpdate == null && manager.isAutomaticCheckDue()) {
+            checkNow()
         }
     }
 

@@ -124,6 +124,8 @@ internal object WarmEditorPool {
     private var controller: DocumentController? = null
     private var bridge: DocumentBridge? = null
     private var appContext: Context? = null
+    private var nextOwnerToken = 1L
+    private var activeOwnerToken = 0L
     var preloadedDocId: String? = null
         private set
     var preloadedRendered: Boolean = false
@@ -181,11 +183,13 @@ internal object WarmEditorPool {
         docId: String,
         markdown: String,
         callbacks: DocumentCallbacks,
-    ): Pair<WebView, DocumentController> {
+    ): Triple<WebView, DocumentController, Long> {
         warm(context, isDark)
         val web = checkNotNull(webView)
         val ctrl = checkNotNull(controller)
         val br = ensureBridge(context)
+        val token = nextOwnerToken++
+        activeOwnerToken = token
         br.callbacks = callbacks
         (web.parent as? android.view.ViewGroup)?.removeView(web)
         web.setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFF5F7FC.toInt())
@@ -199,11 +203,11 @@ internal object WarmEditorPool {
             preloadedRendered = false
             ctrl.resetForReuse(docId, markdown, isDark)
         }
-        return web to ctrl
+        return Triple(web, ctrl, token)
     }
 
-    fun release(web: WebView) {
-        if (webView !== web) return
+    fun release(web: WebView, ownerToken: Long) {
+        if (webView !== web || activeOwnerToken != ownerToken) return
         controller?.flush()
         controller?.active = false
         bridge?.callbacks = null
@@ -227,6 +231,8 @@ internal object WarmEditorPool {
     }
 }
 
+internal data class ActiveLinkInfo(val href: String, val label: String, val site: String)
+
 internal class DocumentCallbacks(
     val onChanged: (String) -> Unit,
     val onRequestFile: () -> Unit,
@@ -239,6 +245,7 @@ internal class DocumentCallbacks(
     val onTableChanged: (Boolean) -> Unit,
     val onMarksChanged: (Set<String>) -> Unit,
     val onSelectionChanged: (Boolean) -> Unit,
+    val onActiveLinkChanged: (ActiveLinkInfo?) -> Unit = {},
 )
 
 /**
@@ -306,6 +313,25 @@ private class DocumentBridge(
     }
     @JavascriptInterface fun tableChanged(active:Boolean) = dispatch { it.onTableChanged(active) }
     @JavascriptInterface fun selectionChanged(hasSelection: Boolean) = dispatch { it.onSelectionChanged(hasSelection) }
+    @JavascriptInterface fun activeLinkChanged(linkJson: String) = dispatch { cb ->
+        if (linkJson.isBlank()) {
+            cb.onActiveLinkChanged(null)
+            return@dispatch
+        }
+        val parsed = runCatching { JSONObject(linkJson) }.getOrNull()
+        val href = parsed?.optString("href").orEmpty()
+        if (href.isBlank()) {
+            cb.onActiveLinkChanged(null)
+        } else {
+            cb.onActiveLinkChanged(
+                ActiveLinkInfo(
+                    href = href,
+                    label = parsed?.optString("label").orEmpty(),
+                    site = parsed?.optString("site").orEmpty().ifBlank { "web" },
+                ),
+            )
+        }
+    }
     @JavascriptInterface fun marksChanged(json: String) = dispatch { cb ->
         val parsed = runCatching { JSONObject(json) }.getOrNull() ?: return@dispatch
         val active = buildSet {
@@ -348,14 +374,31 @@ fun RichDocument(
     var documentFocused by remember { mutableStateOf(false) }
     var tableActive by remember { mutableStateOf(false) }
     var hasSelection by remember { mutableStateOf(false) }
+    var activeLink by remember(docId) { mutableStateOf<ActiveLinkInfo?>(null) }
+    var linkCopied by remember(docId) { mutableStateOf(false) }
     var activeMarks by remember { mutableStateOf<Set<String>>(emptySet()) }
     var firstPaint by remember(docId) { mutableStateOf(false) }
-    val showToolbar = formattingBar && documentFocused && (keyboardVisible || tableActive || hasSelection)
+    var ownerToken by remember(docId) { mutableLongStateOf(0L) }
+    val showToolbar = formattingBar && documentFocused && (keyboardVisible || tableActive || hasSelection || activeLink != null)
+    LaunchedEffect(linkCopied) {
+        if (linkCopied) {
+            kotlinx.coroutines.delay(1500L)
+            linkCopied = false
+        }
+    }
     var controller by remember { mutableStateOf<DocumentController?>(null) }
     val latestChange by rememberUpdatedState(onChange)
     val latestReformat by rememberUpdatedState(onReformat)
     val latestError by rememberUpdatedState(onError)
     val latestReady by rememberUpdatedState(onDocumentReady)
+    LaunchedEffect(docId) {
+        // Safety reveal: guarantee a note can never stall on the preview if a JS callback is dropped.
+        kotlinx.coroutines.delay(550L)
+        if (!firstPaint) {
+            firstPaint = true
+            latestReady()
+        }
+    }
     var pendingAttachment by remember { mutableStateOf<String?>(null) }
 
     fun attach(uri: Uri) {
@@ -415,6 +458,7 @@ fun RichDocument(
             onTableChanged = { tableActive = it },
             onMarksChanged = { activeMarks = it },
             onSelectionChanged = { hasSelection = it },
+            onActiveLinkChanged = { info -> activeLink = info; if (info == null) linkCopied = false },
         )
     }
     LaunchedEffect(showToolbar, controller) { controller?.toolbarVisible(showToolbar) }
@@ -428,8 +472,9 @@ fun RichDocument(
     AndroidView(
         modifier = Modifier.fillMaxSize().graphicsLayer { alpha = webAlpha },
         factory = { ctx ->
-            val (web, ctrl) = WarmEditorPool.acquire(ctx, dark, docId, markdown, callbacks)
+            val (web, ctrl, token) = WarmEditorPool.acquire(ctx, dark, docId, markdown, callbacks)
             controller = ctrl
+            ownerToken = token
             web
         },
         update = { web ->
@@ -443,7 +488,7 @@ fun RichDocument(
             ctrl.sync()
         },
         onRelease = { web ->
-            WarmEditorPool.release(web)
+            WarmEditorPool.release(web, ownerToken)
         },
     )
         if(!firstPaint) {
@@ -466,6 +511,63 @@ fun RichDocument(
                 horizontalAlignment=Alignment.CenterHorizontally,
                 verticalArrangement=Arrangement.spacedBy(6.dp),
             ) {
+                // Notion-style docked link strip — completely clear of Android teardrop selection handles!
+                AnimatedVisibility(visible=activeLink!=null && !tableActive) {
+                    val info=activeLink
+                    if(info!=null){
+                        val shortUrl=remember(info.href){
+                            runCatching {
+                                val u=Uri.parse(info.href)
+                                val host=u.host?.removePrefix("www.").orEmpty()
+                                val path=u.path.orEmpty().take(24)
+                                (host+path).ifBlank{info.href}
+                            }.getOrDefault(info.href)
+                        }
+                        Row(
+                            Modifier.floatingSurface(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                .padding(start=10.dp,end=6.dp,top=4.dp,bottom=4.dp),
+                            verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(6.dp),
+                        ){
+                            Row(
+                                Modifier.weight(1f,fill=false)
+                                    .clickable{
+                                        if(Uri.parse(info.href).scheme in listOf("https","http","mailto")){
+                                            runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(info.href)))}
+                                        }
+                                    }
+                                    .padding(vertical=4.dp,horizontal=2.dp),
+                                verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(6.dp),
+                            ){
+                                PhIcon(R.drawable.ph_link_simple,modifier=Modifier.size(15.dp),tint=MaterialTheme.colorScheme.primary)
+                                Text(shortUrl,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.widthIn(max=170.dp))
+                            }
+                            Row(
+                                Modifier.background(
+                                    if(linkCopied)androidx.compose.ui.graphics.Color(0x2210B981) else MaterialTheme.colorScheme.surfaceContainer,
+                                    androidx.compose.foundation.shape.RoundedCornerShape(50),
+                                ).clickable{
+                                    val clip=context.getSystemService(ClipboardManager::class.java)
+                                    clip.setPrimaryClip(android.content.ClipData.newPlainText("Link",info.href))
+                                    linkCopied=true
+                                }.padding(horizontal=10.dp,vertical=5.dp),
+                                verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(4.dp),
+                            ){
+                                Text(if(linkCopied)"Copied" else "Copy",style=MaterialTheme.typography.labelSmall,color=if(linkCopied)androidx.compose.ui.graphics.Color(if(dark)0xFF4FD1A5 else 0xFF059669) else MaterialTheme.colorScheme.onSurface)
+                            }
+                            Row(
+                                Modifier.background(MaterialTheme.colorScheme.primaryContainer,androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                    .clickable{controller?.command("link")}
+                                    .padding(horizontal=10.dp,vertical=5.dp),
+                                verticalAlignment=Alignment.CenterVertically,
+                            ){
+                                Text("Edit",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                        }
+                    }
+                }
                 AnimatedVisibility(visible=colorTray!=null && !tableActive) {
                     Row(
                         Modifier.floatingSurface(androidx.compose.foundation.shape.RoundedCornerShape(50))

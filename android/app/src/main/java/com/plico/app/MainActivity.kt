@@ -148,8 +148,15 @@ class MainActivity: ComponentActivity() {
         Reminders.createChannel(this)
         com.plico.app.updates.AndroidUpdateManager(this).cleanupStaleUpdates()
         com.plico.app.updates.UpdateScheduler.ensurePeriodicCheck(this)
-        if (com.plico.app.updates.AndroidUpdateManager(this).isAutomaticCheckDue()) {
-            com.plico.app.updates.UpdateScheduler.checkNowAsync(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val updater = com.plico.app.updates.AndroidUpdateManager(this@MainActivity)
+            val found = runCatching { updater.checkForUpdate() }.getOrNull()
+            if (found != null) {
+                updater.recordSuccessfulCheck(true)
+                com.plico.app.updates.AndroidUpdateManager.setAvailableUpdate(found)
+            } else {
+                updater.recordSuccessfulCheck(false)
+            }
         }
         handleOAuthIntent(intent)
         intent?.getStringExtra(TodoWidgetProvider.EXTRA_ACTION)?.let{action->
@@ -632,7 +639,11 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                 }
                 Branch(null,0,emptySet())
             }
-            DrawerEntry("Settings",R.drawable.ph_gear,false,{dialog="settings";drawerOpen=false},Modifier.padding(horizontal=12.dp))
+            val drawerUpdate by com.plico.app.updates.AndroidUpdateManager.availableUpdate.collectAsState()
+            DrawerEntry(
+                "Settings",R.drawable.ph_gear,false,{dialog="settings";drawerOpen=false},Modifier.padding(horizontal=12.dp),
+                trailing=if(drawerUpdate!=null){{Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).padding(horizontal=7.dp,vertical=2.dp)){Text("v${drawerUpdate!!.version}",style=MaterialTheme.typography.labelSmall,color=Color.White)}}}else null,
+            )
             Row(Modifier.padding(24.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary,RoundedCornerShape(3.dp)))
                 Text(if(connected)"Google Drive connected" else "Stored on this device",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1219,9 +1230,13 @@ private fun WorkspaceContent(
             }
             if(!grouped&&page!="archive"&&page!="bin"&&query.isBlank())item(span={GridItemSpan(maxLineSpan)}){AddButton(page,onCreate,primary=false)}
         }
+        val updateAvailable by com.plico.app.updates.AndroidUpdateManager.availableUpdate.collectAsState()
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.weight(1f).floatingSurface(RoundedCornerShape(50)).padding(start=4.dp,end=10.dp),verticalAlignment=Alignment.CenterVertically){
-                MotionIconButton(onClick=onDrawer){PhIcon(R.drawable.ph_sidebar_simple,"Open navigation")}
+                Box{
+                    MotionIconButton(onClick=onDrawer){PhIcon(R.drawable.ph_sidebar_simple,"Open navigation")}
+                    if(updateAvailable!=null)Box(Modifier.align(Alignment.TopEnd).padding(top=10.dp,end=10.dp).size(8.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
+                }
                 Spacer(Modifier.width(4.dp))
                 PhIcon(R.drawable.ph_magnifying_glass,modifier=Modifier.size(19.dp))
                 BasicTextField(value=query,onValueChange=onQuery,modifier=Modifier.weight(1f).padding(horizontal=10.dp,vertical=14.dp),singleLine=true,

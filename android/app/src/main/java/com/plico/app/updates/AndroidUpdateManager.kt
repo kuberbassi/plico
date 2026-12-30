@@ -398,6 +398,13 @@ class AndroidUpdateManager(context: Context) {
     )
 
     companion object {
+        private val _availableUpdate = kotlinx.coroutines.flow.MutableStateFlow<AndroidRelease?>(null)
+        val availableUpdate: kotlinx.coroutines.flow.StateFlow<AndroidRelease?> = _availableUpdate
+
+        fun setAvailableUpdate(release: AndroidRelease?) {
+            _availableUpdate.value = release
+        }
+
         const val REPO_URL = "https://github.com/kuberbassi/plico"
         private const val LATEST_RELEASE_API = "https://api.github.com/repos/kuberbassi/plico/releases/latest"
         private const val RELEASE_DOWNLOAD_PATH = "/kuberbassi/plico/releases/download/"

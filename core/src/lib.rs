@@ -608,20 +608,45 @@ impl Store {
     }
 
     fn search(&self, query: &str) -> Result<Vec<Item>> {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
-            .collect();
-        if terms.is_empty() {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             return Ok(vec![]);
         }
-        let mut statement = self.db.prepare("SELECT items.data FROM item_search JOIN items ON items.id=item_search.id WHERE item_search MATCH ?1 ORDER BY rank")?;
-        let rows = statement.query_map([terms.join(" AND ")], |r| r.get::<_, String>(0))?;
+        let terms: Vec<String> = trimmed
+            .split_whitespace()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
+            .collect();
         let mut items = Vec::new();
-        for row in rows {
-            let item: Item = serde_json::from_str(&row?)?;
-            if !item.deleted && item.trashed_at.is_none() {
-                items.push(item);
+        let mut seen = std::collections::HashSet::new();
+        if !terms.is_empty() {
+            if let Ok(mut statement) = self.db.prepare("SELECT items.data FROM item_search JOIN items ON items.id=item_search.id WHERE item_search MATCH ?1 ORDER BY rank") {
+                if let Ok(rows) = statement.query_map([terms.join(" AND ")], |r| r.get::<_, String>(0)) {
+                    for row in rows.flatten() {
+                        if let Ok(item) = serde_json::from_str::<Item>(&row) {
+                            if !item.deleted && item.trashed_at.is_none() && seen.insert(item.id.clone()) {
+                                items.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback substring match so punctuation, URLs, symbols (e.g. C++, v1.0, partial words)
+        // always return accurate results even when FTS5 tokenization skips them.
+        if items.is_empty() {
+            let needle = trimmed.to_lowercase();
+            let mut tokens: Vec<&str> = needle.split_whitespace().collect();
+            tokens.retain(|t| !t.is_empty());
+            for item in self.items()? {
+                if item.deleted || item.trashed_at.is_some() || seen.contains(&item.id) {
+                    continue;
+                }
+                let haystack = format!("{}\n{}", item.title.to_lowercase(), item.body.to_lowercase());
+                if tokens.iter().all(|t| haystack.contains(t)) {
+                    seen.insert(item.id.clone());
+                    items.push(item);
+                }
             }
         }
         Ok(items)
@@ -1286,7 +1311,7 @@ mod tests {
         let note = store
             .create(&json!({"kind":"note","title":"Garden","folderId":child.id}))
             .unwrap();
-        store.patch(&json!({"id":note.id,"patch":{"body":"# Planting\n- [ ] Water basil","favorite":true}})).unwrap();
+        store.patch(&json!({"id":note.id,"patch":{"body":"# Planting\n- [ ] Water basil\nRef: https://youtu.be/abc123 C++ v1.0","favorite":true}})).unwrap();
         assert!(store
             .patch(&json!({"id":folder.id,"patch":{"folderId":child.id}}))
             .is_err());
@@ -1295,6 +1320,10 @@ mod tests {
         let found = store.search("water bas").unwrap();
         assert_eq!(found[0].id, note.id);
         assert!(found[0].favorite);
+        assert_eq!(store.search("youtu.be/abc").unwrap()[0].id, note.id);
+        assert_eq!(store.search("C++").unwrap()[0].id, note.id);
+        assert_eq!(store.search("v1.0").unwrap()[0].id, note.id);
+        assert!(store.search("nonexistent_token_xyz").unwrap().is_empty());
         store
             .patch(&json!({"id":child.id,"patch":{"deleted":true}}))
             .unwrap();

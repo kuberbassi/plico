@@ -20,6 +20,7 @@ type NativeBridge = {
   tableChanged?: (active:boolean)=>void;
   marksChanged?: (marksJson:string)=>void;
   selectionChanged?: (hasSelection:boolean)=>void;
+  activeLinkChanged?: (linkJson:string)=>void;
 };
 type EmbeddedApi = {
   receive: (markdown: string, dark: boolean, docId?: string) => void;
@@ -90,7 +91,7 @@ function EmbeddedEditor() {
   },[editorReady,documentState.revision]);
   return <RichEditor key={documentState.docId} value={documentState.value} services={services} onChange={markdown=>{
     setDocumentState(previous=>({...previous,value:markdown}));bridge?.changed(markdown);
-  }} onReady={api=>{editorApi.current=api;setEditorReady(true);}} onFocusChange={focused=>bridge?.focusChanged?.(focused)} onTableChange={active=>bridge?.tableChanged?.(active)} onMarksChange={marks=>bridge?.marksChanged?.(JSON.stringify(marks))} onSelectionActiveChange={active=>bridge?.selectionChanged?.(active)} onReformat={()=>bridge?.reformat()}/>;
+  }} onReady={api=>{editorApi.current=api;setEditorReady(true);}} onFocusChange={focused=>bridge?.focusChanged?.(focused)} onTableChange={active=>bridge?.tableChanged?.(active)} onMarksChange={marks=>bridge?.marksChanged?.(JSON.stringify(marks))} onSelectionActiveChange={active=>bridge?.selectionChanged?.(active)} onActiveLinkChange={info=>bridge?.activeLinkChanged?.(info?JSON.stringify(info):"")} onReformat={()=>bridge?.reformat()}/>;
 }
 
 createRoot(document.getElementById("root")!).render(<EmbeddedEditor/>);

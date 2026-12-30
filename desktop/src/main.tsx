@@ -301,7 +301,7 @@ function App() {
     } else { void flushEdits(); enqueue(id, patch); }
   };
 
-  const changeView = (next: string) => { void flushEdits(); setView(next); setQuery(""); setSelected(null); setMenu(null); };
+  const changeView = (next: string) => { void flushEdits(); setView(next); setQuery(""); setResults([]); setSelected(null); setMenu(null); };
   const select = (item: Item) => {
     if (item.trashedAt) return;
     setSelected(item.id); setMenu(null); update(item.id, { openedAt: Date.now() });
@@ -644,7 +644,7 @@ function App() {
                 <MagnifyingGlass size={19} />
               </button>
               <input ref={search} aria-label="Search notes and todos" placeholder="Search" value={query} onChange={event => { setQuery(event.target.value); setSelected(null); }} />
-              {query ? <button className="icon small" aria-label="Clear search" onClick={() => setQuery("")}><X size={15} /></button> : <kbd>Ctrl K</kbd>}
+              {query ? <button className="icon small" aria-label="Clear search" onClick={() => { setQuery(""); setResults([]); }}><X size={15} /></button> : <kbd>Ctrl K</kbd>}
             </div>
             <button className="new-button" title="New item" onClick={event => openMenu("add", event)}>
               <Plus size={20} /><span>New item</span><CaretDown size={13} />
