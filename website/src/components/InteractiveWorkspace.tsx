@@ -12,22 +12,81 @@ import {
   Star,
   Clock,
   Folder,
+  DotsSixVertical,
+  SquaresFour,
+  Rows,
+  CaretDown,
+  YoutubeLogo,
+  GithubLogo,
+  LinkSimple,
 } from "@phosphor-icons/react";
+
+type PreviewLine =
+  | { type: "text" | "heading" | "bullet" | "quote"; text: string }
+  | { type: "task"; text: string; checked: boolean }
+  | { type: "link"; site: "youtube" | "github" | "web"; label: string }
+  | { type: "table"; rows: string[][] };
 
 type DemoNote = {
   id: string;
   title: string;
   favorite?: boolean;
   date: string;
-  preview: { type: "text" | "heading" | "task" | "bullet" | "quote"; text: string; checked?: boolean }[];
+  preview: PreviewLine[];
   fullBody: string[];
+  table?: string[][];
+  links?: { site: "youtube" | "github" | "web"; label: string; domain: string }[];
 };
 
 const demoNotes: DemoNote[] = [
   {
+    id: "wishlist",
+    title: "Steam wishlist",
+    favorite: true,
+    date: "Dec 30",
+    preview: [
+      {
+        type: "table",
+        rows: [
+          ["Game", "Price", "Priority"],
+          ["Red Dead 2", "₹1,249", "High"],
+          ["NieR:Automata", "₹532", "High"],
+          ["RE4 Remake", "₹2,497", "Later"],
+        ],
+      },
+    ],
+    table: [
+      ["Game", "Last price", "Priority"],
+      ["Red Dead Redemption 2", "₹1,249", "High"],
+      ["NieR:Automata", "₹532", "High"],
+      ["Resident Evil 4 Remake", "₹2,497", "Later"],
+    ],
+    fullBody: [
+      "Structured tables render as crisp mini-grids right on note cards and expand cleanly when opened.",
+    ],
+  },
+  {
+    id: "knowledge",
+    title: "Knowledge gaps",
+    date: "Dec 30",
+    preview: [
+      { type: "link", site: "youtube", label: "React state patterns" },
+      { type: "link", site: "github", label: "plico-core workspace" },
+      { type: "link", site: "web", label: "Foundations intro" },
+      { type: "task", text: "Review notes", checked: true },
+    ],
+    links: [
+      { site: "youtube", label: "React state patterns", domain: "youtube.com" },
+      { site: "github", label: "plico-core workspace", domain: "github.com" },
+      { site: "web", label: "Foundations intro", domain: "theodinproject.com" },
+    ],
+    fullBody: [
+      "Links show crisp site badges and offline preview metadata automatically. Select any linked text to copy, open, edit, or unlink from the Notion-style strip.",
+    ],
+  },
+  {
     id: "notebook",
     title: "Project notebook",
-    favorite: true,
     date: "Dec 29",
     preview: [
       { type: "text", text: "Make room for what matters." },
@@ -36,22 +95,8 @@ const demoNotes: DemoNote[] = [
       { type: "task", text: "Collect ideas", checked: true },
     ],
     fullBody: [
-      "Make room for what matters. Keep ideas close, tidy, and easy to find without fighting nested menus.",
-      "Every note lives in a fast local SQLite store and formats cleanly with / commands: headings, checklists, callouts, toggles, and tables.",
-    ],
-  },
-  {
-    id: "reading",
-    title: "Reading list",
-    date: "Dec 29",
-    preview: [
-      { type: "text", text: "Books and small discoveries." },
-      { type: "bullet", text: "The Elements of Typographic Style" },
-      { type: "bullet", text: "Grid Systems in Graphic Design" },
-    ],
-    fullBody: [
-      "Books worth slowing down for.",
-      "The Elements of Typographic Style - Robert Bringhurst. Grid Systems in Graphic Design - Josef Muller-Brockmann.",
+      "Keep ideas close, tidy, and easy to find without fighting nested menus.",
+      "Every note lives in a fast local SQLite store and formats cleanly with / commands: headings, checklists, callouts, toggles, embeds, and tables.",
     ],
   },
   {
@@ -59,7 +104,7 @@ const demoNotes: DemoNote[] = [
     title: "Weekend ideas",
     date: "Dec 29",
     preview: [
-      { type: "text", text: "A few ideas to make it count." },
+      { type: "text", text: "A calm Saturday reset." },
       { type: "quote", text: "Slow mornings, good coffee." },
     ],
     fullBody: [
@@ -77,8 +122,31 @@ const initialTodos: DemoTodo[] = [
   { id: "t1", text: "Gather first ideas", done: true },
 ];
 
+function SiteBadge({ site }: { site: "youtube" | "github" | "web" }) {
+  if (site === "youtube") {
+    return (
+      <span className="ws-site-icon yt" aria-hidden="true">
+        <YoutubeLogo size={10} weight="fill" />
+      </span>
+    );
+  }
+  if (site === "github") {
+    return (
+      <span className="ws-site-icon gh" aria-hidden="true">
+        <GithubLogo size={10} weight="fill" />
+      </span>
+    );
+  }
+  return (
+    <span className="ws-site-icon web" aria-hidden="true">
+      <LinkSimple size={10} weight="bold" />
+    </span>
+  );
+}
+
 export function InteractiveWorkspace() {
   const [tab, setTab] = useState<"all" | "notes" | "todos">("all");
+  const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [todos, setTodos] = useState<DemoTodo[]>(initialTodos);
   const [draft, setDraft] = useState("");
   const [openNote, setOpenNote] = useState<DemoNote | null>(null);
@@ -177,8 +245,8 @@ export function InteractiveWorkspace() {
         <div className="ws-mobile-tabs" role="tablist" aria-label="Workspace views">
           {[
             { id: "all" as const, label: "All" },
-            { id: "notes" as const, label: "Notes" },
             { id: "todos" as const, label: `Todos (${todos.filter((t) => !t.done).length})` },
+            { id: "notes" as const, label: "Notes" },
           ].map(({ id, label }) => (
             <button
               key={id}
@@ -197,6 +265,59 @@ export function InteractiveWorkspace() {
         </div>
 
         <div className="ws-content">
+          {!openNote && (
+            <div className="ws-page-heading">
+              <div>
+                <h2>{tab === "all" ? "All items" : tab === "notes" ? "Notes" : "Todos"}</h2>
+                <p>
+                  {tab === "all"
+                    ? `${demoNotes.length} notes, ${todos.length} todos`
+                    : tab === "notes"
+                      ? `${demoNotes.length} notes`
+                      : `${todos.length} todos`}
+                </p>
+              </div>
+              <div className="ws-page-controls">
+                {(tab === "all" || tab === "notes") && (
+                  <>
+                    <span className="ws-sort-chip" aria-hidden="true">
+                      Created <CaretDown size={11} />
+                    </span>
+                    <div className="ws-layout-toggle" role="group" aria-label="Notes layout">
+                      <button
+                        type="button"
+                        className={layout === "grid" ? "active" : ""}
+                        aria-label="Grid view"
+                        onClick={() => setLayout("grid")}
+                      >
+                        <SquaresFour size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className={layout === "list" ? "active" : ""}
+                        aria-label="List view"
+                        onClick={() => setLayout("list")}
+                      >
+                        <Rows size={13} />
+                      </button>
+                    </div>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="ws-add-pill"
+                  onClick={() => {
+                    const input = document.querySelector<HTMLInputElement>(".ws-add-form input");
+                    if (input) input.focus();
+                    else setTab("todos");
+                  }}
+                >
+                  <Plus size={13} weight="bold" /> Add
+                </button>
+              </div>
+            </div>
+          )}
+
           <AnimatePresence mode="wait">
             {openNote ? (
               <motion.article
@@ -214,21 +335,52 @@ export function InteractiveWorkspace() {
                 <p className="ws-editor-meta">
                   <Clock size={12} /> {openNote.date} · Saved locally
                 </p>
+                {openNote.table && (
+                  <div className="ws-editor-table" role="table">
+                    {openNote.table.map((row, rIdx) => (
+                      <div
+                        key={rIdx}
+                        role="row"
+                        className={rIdx === 0 ? "ws-mini-row ws-mini-head" : "ws-mini-row"}
+                        style={{ gridTemplateColumns: `1.5fr 1fr 0.75fr` }}
+                      >
+                        {row.map((cell, cIdx) => (
+                          <span key={cIdx} role="cell" className="ws-mini-cell">
+                            {cell}
+                          </span>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {openNote.links && (
+                  <div className="ws-editor-links">
+                    {openNote.links.map((lk, idx) => (
+                      <div key={idx} className="ws-editor-link-chip">
+                        <SiteBadge site={lk.site} />
+                        <strong>{lk.label}</strong>
+                        <small>{lk.domain}</small>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {openNote.fullBody.map((p, i) => (
                   <p key={i} className="ws-editor-body">
                     {p}
                   </p>
                 ))}
-                <div className="ws-editor-checklist">
-                  {openNote.preview
-                    .filter((l) => l.type === "task")
-                    .map((task, idx) => (
-                      <div key={idx} className={task.checked ? "ws-check done" : "ws-check"}>
-                        {task.checked ? <CheckSquare size={15} /> : <Square size={15} />}
-                        <span>{task.text}</span>
-                      </div>
-                    ))}
-                </div>
+                {openNote.preview.some((l) => l.type === "task") && (
+                  <div className="ws-editor-checklist">
+                    {openNote.preview
+                      .filter((l): l is { type: "task"; text: string; checked: boolean } => l.type === "task")
+                      .map((task, idx) => (
+                        <div key={idx} className={task.checked ? "ws-check done" : "ws-check"}>
+                          {task.checked ? <CheckSquare size={15} /> : <Square size={15} />}
+                          <span>{task.text}</span>
+                        </div>
+                      ))}
+                  </div>
+                )}
               </motion.article>
             ) : (
               <motion.div
@@ -239,56 +391,8 @@ export function InteractiveWorkspace() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.2 }}
               >
-                {(tab === "all" || tab === "notes") && (
-                  <div className="ws-col">
-                    <div className="ws-col-head">
-                      <span className="ws-badge notes">
-                        <FileText size={14} weight="duotone" />
-                      </span>
-                      <strong>Notes</strong>
-                      <small>{demoNotes.length}</small>
-                    </div>
-                    <div className="ws-cards">
-                      {demoNotes.map((note) => (
-                        <motion.button
-                          key={note.id}
-                          type="button"
-                          className="ws-note-card"
-                          whileHover={{ y: -3 }}
-                          whileTap={{ scale: 0.97 }}
-                          transition={{ type: "spring", stiffness: 380, damping: 24 }}
-                          onClick={() => setOpenNote(note)}
-                        >
-                          <div className="ws-note-top">
-                            <span className="ws-badge notes">
-                              <FileText size={15} weight="duotone" />
-                            </span>
-                            {note.favorite && <Star size={13} weight="fill" className="ws-star" />}
-                          </div>
-                          <strong>{note.title}</strong>
-                          <div className="ws-note-lines">
-                            {note.preview.map((line, idx) => (
-                              <span
-                                key={idx}
-                                className={`ws-line ws-line-${line.type} ${line.checked ? "done" : ""}`}
-                              >
-                                {line.type === "task" &&
-                                  (line.checked ? <CheckSquare size={12} /> : <Square size={12} />)}
-                                {line.type === "bullet" && <span className="ws-bullet" />}
-                                {line.type === "quote" && <Quotes size={11} />}
-                                <span>{line.text}</span>
-                              </span>
-                            ))}
-                          </div>
-                          <small className="ws-note-date">{note.date}</small>
-                        </motion.button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
                 {(tab === "all" || tab === "todos") && (
-                  <div className="ws-col">
+                  <div className="ws-col ws-col-todos">
                     <div className="ws-col-head">
                       <span className="ws-badge todos">
                         <ListChecks size={14} weight="duotone" />
@@ -335,6 +439,7 @@ export function InteractiveWorkspace() {
                             className={todo.done ? "ws-todo done" : "ws-todo"}
                             onClick={() => toggleTodo(todo.id)}
                           >
+                            <DotsSixVertical size={13} className="ws-grip" aria-hidden="true" />
                             {todo.done ? (
                               <CheckSquare size={17} className="ws-check-icon checked" />
                             ) : (
@@ -344,6 +449,77 @@ export function InteractiveWorkspace() {
                           </motion.button>
                         ))}
                       </AnimatePresence>
+                    </div>
+                  </div>
+                )}
+
+                {(tab === "all" || tab === "notes") && (
+                  <div className="ws-col ws-col-notes">
+                    <div className="ws-col-head">
+                      <span className="ws-badge notes">
+                        <FileText size={14} weight="duotone" />
+                      </span>
+                      <strong>Notes</strong>
+                      <small>{demoNotes.length}</small>
+                    </div>
+                    <div className={layout === "list" ? "ws-cards ws-cards-list" : "ws-cards"}>
+                      {demoNotes.map((note) => (
+                        <motion.button
+                          key={note.id}
+                          type="button"
+                          className="ws-note-card"
+                          whileHover={{ y: -3 }}
+                          whileTap={{ scale: 0.97 }}
+                          transition={{ type: "spring", stiffness: 380, damping: 24 }}
+                          onClick={() => setOpenNote(note)}
+                        >
+                          <div className="ws-note-top">
+                            <span className="ws-badge notes">
+                              <FileText size={15} weight="duotone" />
+                            </span>
+                            {note.favorite && <Star size={13} weight="fill" className="ws-star" />}
+                          </div>
+                          <strong>{note.title}</strong>
+                          <div className="ws-note-lines">
+                            {note.preview.map((line, idx) =>
+                              line.type === "table" ? (
+                                <span key={idx} className="ws-mini-table">
+                                  {line.rows.slice(0, layout === "list" ? 2 : 4).map((row, rIdx) => (
+                                    <span
+                                      key={rIdx}
+                                      className={rIdx === 0 ? "ws-mini-row ws-mini-head" : "ws-mini-row"}
+                                      style={{ gridTemplateColumns: `1.45fr 1fr 0.85fr` }}
+                                    >
+                                      {row.map((cell, cIdx) => (
+                                        <span key={cIdx} className="ws-mini-cell">
+                                          {cell}
+                                        </span>
+                                      ))}
+                                    </span>
+                                  ))}
+                                </span>
+                              ) : line.type === "link" ? (
+                                <span key={idx} className="ws-line ws-line-link">
+                                  <SiteBadge site={line.site} />
+                                  <span>{line.label}</span>
+                                </span>
+                              ) : (
+                                <span
+                                  key={idx}
+                                  className={`ws-line ws-line-${line.type} ${line.type === "task" && line.checked ? "done" : ""}`}
+                                >
+                                  {line.type === "task" &&
+                                    (line.checked ? <CheckSquare size={12} /> : <Square size={12} />)}
+                                  {line.type === "bullet" && <span className="ws-bullet" />}
+                                  {line.type === "quote" && <Quotes size={11} />}
+                                  <span>{line.text}</span>
+                                </span>
+                              )
+                            )}
+                          </div>
+                          <small className="ws-note-date">{note.date}</small>
+                        </motion.button>
+                      ))}
                     </div>
                   </div>
                 )}

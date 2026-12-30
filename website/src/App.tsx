@@ -208,7 +208,7 @@ export function App() {
                 </span>
                 <h3>Live Markdown, zero raw syntax</h3>
                 <p>
-                  No split preview panes needed. Type <code>###</code>, <code>**bold**</code>, <code>- [ ]</code>, <code>==highlight==</code>, or <code>/</code> for headings, checklists, callouts, link embeds with offline previews, toggles, code blocks, and reorderable tables. Full parity on Windows and Android.
+                  No split preview panes needed. Type <code>###</code>, <code>**bold**</code>, <code>- [ ]</code>, <code>==highlight==</code>, or <code>/</code> for headings, checklists, <code>:::callout</code> blocks, mini-table card previews, Notion-style link strips with site badges, toggles, code blocks, and reorderable tables. Full parity on Windows and Android.
                 </p>
                 <div className="bento-pills">
                   <span>/heading</span>
@@ -232,7 +232,7 @@ export function App() {
                   <ListChecks size={22} weight="duotone" />
                 </span>
                 <h3>Newest-first todos</h3>
-                <p>Hit Enter and the next task lands right at the top where your focus already is, with repeating reminders ready when you need them.</p>
+                <p>Hit Enter and the next task lands right at the top where your focus already is, with drag-to-reorder handles, repeating reminders, and an interactive Android home screen widget.</p>
               </motion.div>
 
               <motion.div
@@ -261,12 +261,12 @@ export function App() {
                 </span>
                 <h3>Private sync, backups &amp; safe AI</h3>
                 <p>
-                  Connect your own Google Drive <code>appDataFolder</code> for two-way per-device sync (including optional Gemini API key sync), export compressed <code>.plico.gz</code> backups anytime (secrets excluded), or run zero-data-loss Gemini AI reformatting with automatic link/file/code preservation.
+                  Connect your own Google Drive <code>appDataFolder</code> for reliable two-way sync (with optional Gemini key sync), export <code>.plico.gz</code> backups anytime, or run 4 streamlined AI actions (Clean &amp; organize, Make table, Summarize, Tidy spacing) with an offline table maker and zero-data-loss protection.
                 </p>
                 <div className="bento-meta">
                   <span><Desktop size={15} /> Instant warm tray reopen</span>
-                  <span><DeviceMobile size={15} /> Full Android parity (120Hz)</span>
-                  <span><ShieldCheck size={15} /> Verified automatic updates</span>
+                  <span><DeviceMobile size={15} /> Android widget &amp; 120Hz</span>
+                  <span><ShieldCheck size={15} /> Cold-start auto-updates</span>
                 </div>
               </motion.div>
             </div>

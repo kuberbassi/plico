@@ -9,15 +9,17 @@ import {
   CodeBlock,
   CheckSquare,
   Square,
+  Table,
   type Icon,
 } from "@phosphor-icons/react";
 
-type BlockKey = "heading" | "todo" | "callout" | "toggle" | "quote" | "code";
+type BlockKey = "heading" | "todo" | "callout" | "table" | "toggle" | "quote" | "code";
 
 const commands: { key: BlockKey; slash: string; label: string; desc: string; icon: Icon }[] = [
   { key: "heading", slash: "/heading", label: "Heading", desc: "A clear section title", icon: TextHOne },
   { key: "todo", slash: "/todo", label: "To-do list", desc: "Inline checkable items", icon: ListChecks },
   { key: "callout", slash: "/callout", label: "Callout", desc: "Highlight a key thought", icon: Info },
+  { key: "table", slash: "/table", label: "Table", desc: "Clean structured grids", icon: Table },
   { key: "toggle", slash: "/toggle", label: "Toggle", desc: "Collapsible section", icon: CaretRight },
   { key: "quote", slash: "/quote", label: "Quote", desc: "Set a passage apart", icon: Quotes },
   { key: "code", slash: "/code", label: "Code block", desc: "Clean monospace snippet", icon: CodeBlock },
@@ -111,6 +113,29 @@ export function SlashPlayground() {
                   </div>
                 </div>
               )}
+              {active === "table" && (
+                <div className="ws-editor-table" role="table" style={{ marginBottom: 0 }}>
+                  {[
+                    ["Game", "Price", "Priority"],
+                    ["Red Dead 2", "₹1,249", "High"],
+                    ["NieR:Automata", "₹532", "High"],
+                    ["RE4 Remake", "₹2,497", "Later"],
+                  ].map((row, rIdx) => (
+                    <div
+                      key={rIdx}
+                      role="row"
+                      className={rIdx === 0 ? "ws-mini-row ws-mini-head" : "ws-mini-row"}
+                      style={{ gridTemplateColumns: "1.45fr 1fr 0.85fr" }}
+                    >
+                      {row.map((cell, cIdx) => (
+                        <span key={cIdx} role="cell" className="ws-mini-cell">
+                          {cell}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
               {active === "toggle" && (
                 <div className="sp-toggle">
                   <button
@@ -146,7 +171,7 @@ export function SlashPlayground() {
                 <pre className="sp-code">
                   <code>{`# Shared Rust + SQLite core
 cargo test -p plico-core --offline
-# -> 6 passed; 0 failed`}</code>
+# -> 27 passed; 0 failed`}</code>
                 </pre>
               )}
             </motion.div>
