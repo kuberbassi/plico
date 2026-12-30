@@ -4,7 +4,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="13dp">
 
     <LinearLayout
         android:id="@+id/widget_header"
@@ -12,18 +12,20 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="10dp">
+        android:paddingBottom="9dp">
 
         <ImageView
-            android:layout_width="24dp"
-            android:layout_height="24dp"
+            android:id="@+id/widget_icon"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="Plico"
             android:src="@mipmap/ic_launcher" />
 
         <TextView
+            android:id="@+id/widget_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
@@ -36,7 +38,7 @@
             android:id="@+id/widget_count"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="7dp"
             android:background="@drawable/widget_badge_bg"
             android:paddingStart="8dp"
             android:paddingTop="2dp"
@@ -58,124 +60,33 @@
             android:src="@drawable/widget_plus_white" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/widget_empty"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="center"
-        android:padding="12dp"
-        android:text="All caught up — tap + to add a todo"
-        android:textColor="@color/widget_text_muted"
-        android:textSize="13sp"
-        android:visibility="gone" />
+        android:layout_weight="1">
 
-    <LinearLayout
-        android:id="@+id/widget_rows_container"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:orientation="vertical">
-
-        <LinearLayout
-            android:id="@+id/widget_row_0"
+        <ListView
+            android:id="@+id/widget_list"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="5dp"
-            android:background="@drawable/widget_row_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp"
-            android:visibility="gone">
-            <ImageView android:id="@+id/widget_check_0" android:layout_width="24dp" android:layout_height="24dp" android:contentDescription="Toggle todo" android:padding="2dp" android:src="@drawable/widget_check_off" />
-            <TextView android:id="@+id/widget_title_0" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text" android:textSize="13sp" />
-        </LinearLayout>
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="5dp"
+            android:fadingEdgeLength="14dp"
+            android:overScrollMode="ifContentScrolls"
+            android:paddingBottom="2dp"
+            android:requiresFadingEdge="vertical"
+            android:scrollbars="none" />
 
-        <LinearLayout
-            android:id="@+id/widget_row_1"
+        <TextView
+            android:id="@+id/widget_empty"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="5dp"
-            android:background="@drawable/widget_row_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp"
-            android:visibility="gone">
-            <ImageView android:id="@+id/widget_check_1" android:layout_width="24dp" android:layout_height="24dp" android:contentDescription="Toggle todo" android:padding="2dp" android:src="@drawable/widget_check_off" />
-            <TextView android:id="@+id/widget_title_1" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text" android:textSize="13sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/widget_row_2"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="5dp"
-            android:background="@drawable/widget_row_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp"
-            android:visibility="gone">
-            <ImageView android:id="@+id/widget_check_2" android:layout_width="24dp" android:layout_height="24dp" android:contentDescription="Toggle todo" android:padding="2dp" android:src="@drawable/widget_check_off" />
-            <TextView android:id="@+id/widget_title_2" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text" android:textSize="13sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/widget_row_3"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="5dp"
-            android:background="@drawable/widget_row_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp"
-            android:visibility="gone">
-            <ImageView android:id="@+id/widget_check_3" android:layout_width="24dp" android:layout_height="24dp" android:contentDescription="Toggle todo" android:padding="2dp" android:src="@drawable/widget_check_off" />
-            <TextView android:id="@+id/widget_title_3" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text" android:textSize="13sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/widget_row_4"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="5dp"
-            android:background="@drawable/widget_row_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp"
-            android:visibility="gone">
-            <ImageView android:id="@+id/widget_check_4" android:layout_width="24dp" android:layout_height="24dp" android:contentDescription="Toggle todo" android:padding="2dp" android:src="@drawable/widget_check_off" />
-            <TextView android:id="@+id/widget_title_4" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text" android:textSize="13sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/widget_row_5"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/widget_row_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp"
-            android:visibility="gone">
-            <ImageView android:id="@+id/widget_check_5" android:layout_width="24dp" android:layout_height="24dp" android:contentDescription="Toggle todo" android:padding="2dp" android:src="@drawable/widget_check_off" />
-            <TextView android:id="@+id/widget_title_5" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text" android:textSize="13sp" />
-        </LinearLayout>
-    </LinearLayout>
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:padding="12dp"
+            android:text="All caught up. Tap + to add a todo"
+            android:textColor="@color/widget_text_muted"
+            android:textSize="13sp"
+            android:visibility="gone" />
+    </FrameLayout>
 </LinearLayout>
