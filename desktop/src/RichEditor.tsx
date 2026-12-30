@@ -91,7 +91,7 @@ const blockCommands: BlockCommand[] = [
 
 function matchesMarkdown(text: string) {
   return /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(text)
-    || /(?:^|\n):::(?:callout|details)\b/.test(text)
+    || /(?:^|\n):::(?:callout|details|info|information|tip|hint|warning|warn|caution|danger|alert|important|note)\b/i.test(text)
     || /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(text)
     || /\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|~~[^~\n]+~~/.test(text);
 }

@@ -98,7 +98,7 @@ pub fn build_system_prompt(mode: AiMode) -> &'static str {
 You are Plico's precision Markdown formatter. Clean up formatting and spacing ONLY.
 
 STRICT ZERO-DATA-LOSS RULES:
-1. Preserve 100% of the user's words, facts, dates, numbers, names, URLs, checklists ([ ] / [x]), quotes, tables, callouts (<aside> or :::callout), highlights (==text==), code blocks, attachments (attachment:...), and embed blocks (:::embed {...} :::) verbatim.
+1. Preserve 100% of the user's words, facts, dates, numbers, names, URLs, checklists ([ ] / [x]), quotes, tables, callouts (use exact format `:::callout {kind=\"info|tip|warning|important\"}\n...\n:::`, never `:::info` or `<aside>`), highlights (==text==), code blocks, attachments (attachment:...), and embed blocks (:::embed {...} :::) verbatim.
 2. NEVER delete, summarize, shorten, paraphrase, or invent any content.
 3. Keep all inline and fenced code blocks character-for-character identical.
 4. Keep every URL and attachment: filename character-for-character identical.
@@ -111,7 +111,7 @@ STRICT ZERO-DATA-LOSS RULES:
 You are Plico's precision note organizer. Reorganize the note into a clear, professional, Notion-style structure while retaining EVERY piece of information.
 
 STRICT ZERO-DATA-LOSS RULES:
-1. Preserve 100% of facts, details, requirements, dates, numbers, names, examples, warnings, URLs, checklists ([ ] / [x]), tables, callouts (<aside data-kind=\"info|tip|warning|important\"> or :::callout), highlights (==text==), code blocks, attachments (attachment:...), and embed blocks (:::embed {...} :::).
+1. Preserve 100% of facts, details, requirements, dates, numbers, names, examples, warnings, URLs, checklists ([ ] / [x]), tables, callouts (use exact format `:::callout {kind=\"info|tip|warning|important\"}\n...\n:::`, never `:::info`, `:::tip`, `:::warning`, or `<aside>`), highlights (==text==), code blocks, attachments (attachment:...), and embed blocks (:::embed {...} :::).
 2. You may group related lines under clear headings, convert dense lists into clean bullets/numbered lists/checklists/tables, and move important notes into callouts — but NEVER drop, summarize away, or omit any item, caveat, or detail.
 3. Keep all fenced and inline code blocks character-for-character identical.
 4. Keep every URL, attachment: reference, and :::embed {...} ::: line character-for-character identical.
@@ -124,7 +124,7 @@ STRICT ZERO-DATA-LOSS RULES:
 You are Plico's clear-writing editor. Rewrite wordy or confusing prose so it is simpler, sharper, and easier to read — with ZERO loss of information.
 
 STRICT ZERO-DATA-LOSS RULES:
-1. Retain 100% of facts, numbers, dates, deadlines, constraints, names, caveats, steps, URLs, checklists ([ ] / [x]), tables, callouts, highlights (==text==), code blocks, attachments (attachment:...), and embed blocks (:::embed {...} :::).
+1. Retain 100% of facts, numbers, dates, deadlines, constraints, names, caveats, steps, URLs, checklists ([ ] / [x]), tables, callouts (use exact format `:::callout {kind=\"info|tip|warning|important\"}\n...\n:::`), highlights (==text==), code blocks, attachments (attachment:...), and embed blocks (:::embed {...} :::).
 2. Simplify phrasing and sentence structure ONLY — do not drop bullet points, examples, technical terms, or edge cases.
 3. Keep all fenced and inline code blocks character-for-character identical.
 4. Keep every URL, attachment: reference, and :::embed {...} ::: line character-for-character identical.
@@ -243,7 +243,97 @@ pub fn clean_ai_output(raw: &str) -> String {
         }
     }
 
+    // Normalize non-standard callout directives (e.g. `:::info`, `:::tip`, `:::warning`,
+    // `:::note`, `:::callout` missing `{kind=...}`) into Plico's exact `:::callout {kind="..."}` format.
+    text = normalize_callout_directives(&text);
+
     text
+}
+
+fn map_callout_kind(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "info" | "information" | "callout" => Some("info"),
+        "tip" | "hint" | "protip" | "success" => Some("tip"),
+        "warning" | "warn" | "caution" | "danger" | "alert" => Some("warning"),
+        "important" | "note" | "pin" | "pinned" => Some("important"),
+        "none" | "plain" => Some("none"),
+        _ => None,
+    }
+}
+
+/// Converts `:::info`, `::: tip`, `:::warning`, `:::note`, `:::callout` (missing `{kind=...}`),
+/// single-line `:::info Text :::`, and `<aside>` tags outside fenced code blocks into Plico's
+/// canonical `:::callout {kind="..."}` syntax so TipTap renders them natively on Desktop & Android.
+pub fn normalize_callout_directives(markdown: &str) -> String {
+    let mut out = Vec::new();
+    let mut active_fence: Option<&'static str> = None;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if let Some(marker) = active_fence {
+            if trimmed.starts_with(marker) && trimmed.trim() == marker {
+                active_fence = None;
+            }
+            out.push(line.to_owned());
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            active_fence = Some("```");
+            out.push(line.to_owned());
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            active_fence = Some("~~~");
+            out.push(line.to_owned());
+            continue;
+        }
+        // Leave Plico embed & details directives untouched.
+        if trimmed.starts_with(":::embed ") || trimmed.starts_with(":::details") || trimmed == ":::" {
+            out.push(line.to_owned());
+            continue;
+        }
+        // Already canonical `:::callout {kind="..."}`
+        if trimmed.starts_with(":::callout {") {
+            out.push(line.to_owned());
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(":::") {
+            let rest = rest.trim();
+            // Single-line form: `:::info Some text :::`
+            if let Some(inner) = rest.strip_suffix(":::").map(str::trim) {
+                let (token, body) = match inner.split_once(char::is_whitespace) {
+                    Some((t, b)) => (t, b.trim()),
+                    None => (inner, ""),
+                };
+                if let Some(kind) = map_callout_kind(token) {
+                    out.push(format!(":::callout {{kind=\"{kind}\"}}"));
+                    if !body.is_empty() {
+                        out.push(body.to_owned());
+                    }
+                    out.push(":::".to_owned());
+                    continue;
+                }
+            }
+            // Opening line form: `:::info`, `::: warning`, `:::callout tip`, `:::info Title`
+            let (token, extra) = match rest.split_once(char::is_whitespace) {
+                Some((t, e)) => (t, e.trim()),
+                None => (rest, ""),
+            };
+            if let Some(kind) = map_callout_kind(token) {
+                let resolved_kind = if token.eq_ignore_ascii_case("callout") {
+                    map_callout_kind(extra).unwrap_or("info")
+                } else {
+                    kind
+                };
+                out.push(format!(":::callout {{kind=\"{resolved_kind}\"}}"));
+                if !extra.is_empty() && !(token.eq_ignore_ascii_case("callout") && map_callout_kind(extra).is_some()) {
+                    out.push(extra.to_owned());
+                }
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+    }
+    out.join("\n")
 }
 
 fn strip_outer_markdown_fence(text: &str) -> String {
@@ -893,5 +983,38 @@ let answer = 42;
         assert_eq!(AiMode::parse("make_table"), AiMode::Table);
         assert_eq!(AiMode::parse("clean"), AiMode::Restructure);
         assert!(AiMode::Table.is_lossless());
+    }
+
+    #[test]
+    fn normalizes_non_standard_callout_directives_outside_code_blocks() {
+        let raw = "\
+:::info
+Remember backups.
+:::
+
+::: warning
+Check deadlines!
+:::
+
+:::tip Keep it simple :::
+
+:::callout note
+Detail here.
+:::
+
+:::embed {url=\"https://youtu.be/abc\" title=\"Demo\"} :::
+
+```markdown
+:::info
+Keep literal inside code block
+:::
+```";
+        let cleaned = clean_ai_output(raw);
+        assert!(cleaned.contains(":::callout {kind=\"info\"}\nRemember backups.\n:::"), "got:\n{cleaned}");
+        assert!(cleaned.contains(":::callout {kind=\"warning\"}\nCheck deadlines!\n:::"), "got:\n{cleaned}");
+        assert!(cleaned.contains(":::callout {kind=\"tip\"}\nKeep it simple\n:::"), "got:\n{cleaned}");
+        assert!(cleaned.contains(":::callout {kind=\"important\"}\nDetail here.\n:::"), "got:\n{cleaned}");
+        assert!(cleaned.contains(":::embed {url=\"https://youtu.be/abc\" title=\"Demo\"} :::"));
+        assert!(cleaned.contains("```markdown\n:::info\nKeep literal inside code block\n:::\n```"));
     }
 }

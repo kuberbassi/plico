@@ -35,15 +35,106 @@ function convertAsideCallouts(markdown: string): string {
   return parts.join("").replace(/\n{3,}/g, "\n\n");
 }
 
+function mapCalloutDirectiveKind(raw: string): "info" | "tip" | "warning" | "important" | "none" | null {
+  switch (raw.trim().toLowerCase()) {
+    case "info":
+    case "information":
+    case "callout":
+      return "info";
+    case "tip":
+    case "hint":
+    case "protip":
+    case "success":
+      return "tip";
+    case "warning":
+    case "warn":
+    case "caution":
+    case "danger":
+    case "alert":
+      return "warning";
+    case "important":
+    case "note":
+    case "pin":
+    case "pinned":
+      return "important";
+    case "none":
+    case "plain":
+      return "none";
+    default:
+      return null;
+  }
+}
+
+function normalizeCalloutDirectives(markdown: string): string {
+  if (!/:::/i.test(markdown)) return markdown;
+  const lines = markdown.split("\n");
+  let fence: string | null = null;
+  const out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const fenceMatch = /^(```|~~~)/.exec(trimmed);
+    if (fenceMatch) {
+      if (!fence) fence = fenceMatch[1];
+      else if (trimmed === fence || (fenceMatch[1] === fence && trimmed.length === fence.length)) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (fence) {
+      out.push(line);
+      continue;
+    }
+    if (
+      trimmed.startsWith(":::embed ") ||
+      trimmed.startsWith(":::details") ||
+      trimmed.startsWith(":::callout {") ||
+      trimmed === ":::"
+    ) {
+      out.push(line);
+      continue;
+    }
+    if (trimmed.startsWith(":::")) {
+      const rest = trimmed.slice(3).trim();
+      // Single-line form: `:::info Some text :::`
+      if (rest.endsWith(":::")) {
+        const inner = rest.slice(0, -3).trim();
+        const m = /^([A-Za-z]+)(?:\s+([\s\S]*))?$/.exec(inner);
+        const kind = m ? mapCalloutDirectiveKind(m[1]) : null;
+        if (m && kind) {
+          out.push(`:::callout {kind="${kind}"}`);
+          if (m[2]?.trim()) out.push(m[2].trim());
+          out.push(":::");
+          continue;
+        }
+      }
+      // Opening line form: `:::info`, `::: warning`, `:::callout tip`, `:::info Title`
+      const openMatch = /^([A-Za-z]+)(?:\s+(.*))?$/.exec(rest);
+      const token = openMatch?.[1] ?? "";
+      const extra = (openMatch?.[2] ?? "").trim();
+      const baseKind = mapCalloutDirectiveKind(token);
+      if (baseKind) {
+        const isGeneric = token.toLowerCase() === "callout";
+        const extraKind = isGeneric ? mapCalloutDirectiveKind(extra) : null;
+        const resolved = extraKind ?? baseKind;
+        out.push(`:::callout {kind="${resolved}"}`);
+        if (extra && !extraKind) out.push(extra);
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 /**
  * Unescapes Markdown delimiters that were previously persisted as literal
  * backslash-escaped tokens (e.g. `\*\*bold\*\*`) and converts Notion `<aside>`
- * callouts into Plico `:::callout` blocks outside code blocks/inline code.
+ * and non-standard `:::info`/`:::tip`/`:::warning`/`:::note` callouts into
+ * Plico's canonical `:::callout {kind="..."}` blocks outside code blocks/inline code.
  */
 export function normalizeIncomingMarkdown(markdown: string): string {
   // Normalize CRLF and non-breaking spaces from Notion/web clipboards so block prefixes always parse.
   const normalizedSpaces = markdown.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
-  const withCallouts = convertAsideCallouts(normalizedSpaces);
+  const withCallouts = normalizeCalloutDirectives(convertAsideCallouts(normalizedSpaces));
   if (!withCallouts.includes("\\")) return withCallouts;
   const lines = withCallouts.split("\n");
   let fence: string | null = null;
@@ -84,6 +175,7 @@ export function shouldPreferMarkdownPaste(plain: string, html: string): boolean 
   const cleaned = plain.replace(/\u00a0/g, " ");
   const hasAside = /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(cleaned);
   if (hasAside && !/<aside\b/i.test(html || "")) return true;
+  if (/^\s*:::(?:info|information|tip|hint|warning|warn|caution|danger|alert|important|note|callout)\b/im.test(cleaned)) return true;
   const hasBlockMd = /^(?:\s{0,3}(?:#{1,6}\s|[-+*]\s+\[[ xX]\]\s|[-+*]\s|\d+\.\s|>\s|```|~~~)|\|.*\|\s*$)/m.test(cleaned);
   const hasInlineMd = /\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^\s*](?:[^*\n]*[^\s*])?\*(?!\*)|~~[^~\n]+~~|==[^=\n]+==|\[[^\]\n]+\]\((?:https?:|mailto:|attachment:)[^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|`[^`\n]+`/.test(cleaned);
   if (!hasBlockMd && !hasInlineMd) return false;

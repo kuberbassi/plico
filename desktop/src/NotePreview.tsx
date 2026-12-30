@@ -42,7 +42,15 @@ function previewBlocks(markdown:string):PreviewBlock[] {
       lineCount++;
       continue;
     }
-    if(!line||/^:::[\w-]*/.test(line)||/^<\/?aside\b[^>]*>$/i.test(line)||/^[-*_]{3,}$/.test(line))continue;
+    if(!line||/^<\/?aside\b[^>]*>$/i.test(line)||/^[-*_]{3,}$/.test(line))continue;
+    if(line.startsWith(":::")){
+      const singleLine=/^:::(?:info|information|tip|hint|warning|warn|caution|danger|alert|important|note|callout|none|plain)\s+(.+?)\s*:::$/i.exec(line);
+      if(singleLine){
+        blocks.push({type:"line",line:{kind:"quote",text:singleLine[1].trim(),site:firstLinkSite(singleLine[1])}});
+        lineCount++;
+      }
+      continue;
+    }
     if(/^(?:\u0060{3,}|~{3,})/.test(line)){fenced=!fenced;continue;}
     // Detect contiguous Markdown pipe table block
     if(!fenced && line.includes("|") && i+1<rawLines.length && isTableSeparator(rawLines[i+1])){

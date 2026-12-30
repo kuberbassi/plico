@@ -214,7 +214,17 @@ private fun parsePreviewBlocks(markdown:String, maxLines:Int=4, maxTableRows:Int
             i++
             continue
         }
-        if(line.isBlank()||line.startsWith(":::")||line.matches(Regex("(?i)</?aside\\b[^>]*>"))||line.matches(Regex("[-*_]{3,}"))){i++;continue}
+        if(line.isBlank()||line.matches(Regex("(?i)</?aside\\b[^>]*>"))||line.matches(Regex("[-*_]{3,}"))){i++;continue}
+        if(line.startsWith(":::")){
+            // Surface single-line `:::info Text :::` content cleanly without leaking raw `:::` markers.
+            val singleLine=Regex("(?i)^:::(?:info|information|tip|hint|warning|warn|caution|danger|alert|important|note|callout|none|plain)\\s+(.+?)\\s*:::$").matchEntire(line)
+            if(singleLine!=null){
+                add(PreviewBlock.Line(PreviewLine(singleLine.groupValues[1].trim(),"quote",site=firstSite(singleLine.groupValues[1]))))
+                count++
+            }
+            i++
+            continue
+        }
         if(line.startsWith("\u0060\u0060\u0060")||line.startsWith("~~~")){fenced=!fenced;i++;continue}
         if(!fenced&&line.contains('|')&&i+1<rawLines.size&&isTableSeparator(rawLines[i+1])){
             val headers=splitTableRow(line).take(4)
