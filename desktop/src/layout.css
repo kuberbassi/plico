@@ -282,12 +282,19 @@ kbd {
 .row-options { opacity: 0; }
 .stack-row:hover .row-options, .stack-row:focus-within .row-options, .folder-row:hover .row-options, .folder-row:focus-within .row-options, .row-options:focus-visible { opacity: 1; }
 
-.note-preview { display: flex; flex-direction: column; align-items: stretch; gap: 4px; max-height: 92px; min-height: 39px; min-width: 0; max-width: 100%; overflow: hidden; width: 100%; white-space: normal; color: var(--secondary); text-align: left; line-height: 1.35; font-size: 12px; }
+.note-preview { display: flex; flex-direction: column; align-items: stretch; gap: 4px; max-height: 108px; min-height: 39px; min-width: 0; max-width: 100%; overflow: hidden; width: 100%; white-space: normal; color: var(--secondary); text-align: left; line-height: 1.35; font-size: 12px; }
 .preview-table { display: flex; flex-direction: column; width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: color-mix(in srgb, var(--raised) 36%, var(--popover)); margin: 1px 0; }
 .preview-table-row { display: grid; gap: 0; width: 100%; min-width: 0; border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent); }
 .preview-table-row:first-child { border-top: 0; }
 .preview-table-header { background: color-mix(in srgb, var(--accent) 11%, var(--raised)); }
 .preview-table-cell { display: block; min-width: 0; padding: 3px 6px; font-size: 10.5px; line-height: 1.25; color: var(--secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-left: 1px solid color-mix(in srgb, var(--line) 65%, transparent); }
+.preview-table-cell b { font-weight: 650; color: var(--ink); }
+.preview-table-cell code { font-family: var(--font-mono); font-size: 0.95em; }
+.preview-table-cell mark { background: #f1d98b; color: #241e0d; border-radius: 3px; padding: 0 2px; }
+:root[data-theme="dark"] .preview-table-cell mark { background: #52451e; color: #f8ecc7; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .preview-table-cell mark { background: #52451e; color: #f8ecc7; }
+}
 .preview-table-cell:first-child { border-left: 0; }
 .preview-table-header .preview-table-cell { font-weight: 650; color: var(--ink); }
 .notes-list .note-card .preview-table-row:nth-child(n+3) { display: none; }
@@ -371,9 +378,9 @@ kbd {
 
 /* Document Editor Sheet */
 .document-page {
-  width: min(calc(100% - 48px), 840px);
+  width: min(calc(100% - 48px), 980px);
   margin: 28px auto 48px;
-  padding: 44px 52px 52px;
+  padding: 44px 56px 52px;
   background: var(--page);
   border: 1px solid var(--line);
   border-radius: 24px;

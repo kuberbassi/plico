@@ -548,7 +548,11 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         if(current&&rawUrls&&!html.includes("<a")){
           if(rawUrls.length===1){
             const url=rawUrls[0];
-            current.chain().focus().insertContent({type:"text",text:prettyLinkLabel(url),marks:[{type:"link",attrs:{href:url}}]}).run();
+            current.chain().focus().insertContent({type:"text",text:prettyLinkLabel(url),marks:[{type:"link",attrs:{href:url}}]}).command(({tr})=>{
+              const linkType=tr.doc.type.schema.marks.link;
+              if(linkType)tr.setStoredMarks((tr.storedMarks??tr.selection.$from.marks()).filter(m=>m.type!==linkType));
+              return true;
+            }).run();
             return true;
           }
           current.chain().focus().insertContent(rawUrls.map(url=>({
@@ -812,13 +816,19 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     }
     if(href&&!/^(?:https?:|mailto:|attachment:)/i.test(href)){latest.current.services.report("Enter a valid web address.");return;}
     const chain=editor.chain().focus().setTextSelection(link.range);
-    if(!href){chain.unsetLink().run();setLink(null);return;}
+    if(!href){chain.extendMarkRange("link").unsetLink().run();setLink(null);return;}
     const nextLabel=link.label.trim()||prettyLinkLabel(href);
     const oldLabel=editor.state.doc.textBetween(link.range.from,link.range.to);
+    const clearStoredLink=({tr}:{tr:import("@tiptap/pm/state").Transaction})=>{
+      const linkType=tr.doc.type.schema.marks.link;
+      if(linkType)tr.setStoredMarks((tr.storedMarks??tr.selection.$from.marks()).filter(m=>m.type!==linkType));
+      return true;
+    };
     if(nextLabel&&nextLabel!==oldLabel){
-      chain.insertContent({type:"text",text:nextLabel,marks:[{type:"link",attrs:{href}}]}).run();
+      const base=link.range.from===link.range.to&&editor.isActive("link")?chain.extendMarkRange("link"):chain;
+      base.insertContent({type:"text",text:nextLabel,marks:[{type:"link",attrs:{href}}]}).command(clearStoredLink).run();
     }else{
-      chain.extendMarkRange("link").setLink({href}).run();
+      chain.extendMarkRange("link").setLink({href}).command(clearStoredLink).run();
     }
     setLink(null);
   };

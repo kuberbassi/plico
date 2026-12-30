@@ -219,7 +219,7 @@
 @media (pointer: coarse) {
   .document-content { font-size: 16px; min-height: 160px; }
   .command-menu button { min-height: 52px; }
-  .format-bubble button { width: 42px; height: 42px; }
+  .format-bubble-row > button { width: 42px; height: 42px; }
   .add-block { min-height: 44px; }
   .command-menu footer { display: none; }
 }

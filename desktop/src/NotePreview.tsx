@@ -123,10 +123,10 @@ export const NotePreview=memo(function NotePreview({body}:{body:string}){
         const cols=`repeat(${block.headers.length}, minmax(0, 1fr))`;
         return <span key={index} className="preview-table" aria-label="Table preview">
           <span className="preview-table-row preview-table-header" style={{gridTemplateColumns:cols}}>
-            {block.headers.map((h,ci)=><span key={ci} className="preview-table-cell">{cleanPreviewText(h)||"\u00a0"}</span>)}
+            {block.headers.map((h,ci)=><span key={ci} className="preview-table-cell">{h?inline(h):"\u00a0"}</span>)}
           </span>
           {block.rows.map((row,ri)=><span key={ri} className="preview-table-row" style={{gridTemplateColumns:cols}}>
-            {row.map((cell,ci)=><span key={ci} className="preview-table-cell">{cleanPreviewText(cell)||"\u00a0"}</span>)}
+            {row.map((cell,ci)=><span key={ci} className="preview-table-cell">{cell?inline(cell):"\u00a0"}</span>)}
           </span>)}
         </span>;
       }
