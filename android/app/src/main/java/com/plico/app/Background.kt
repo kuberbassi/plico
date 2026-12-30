@@ -89,9 +89,10 @@ object Drive {
     }
 
     fun schedule(context: Context) {
-        val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork("plico-sync", ExistingPeriodicWorkPolicy.KEEP, request)
+        val request = PeriodicWorkRequestBuilder<SyncWorker>(30, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork("plico-sync", ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     private fun bundledClientId(): String = BuildConfig.PLICO_GOOGLE_CLIENT_ID.trim()
@@ -381,10 +382,26 @@ object Drive {
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!Drive.enabled(applicationContext)) return@withContext Result.success()
+        val prefs = applicationContext.getSharedPreferences("plico", Context.MODE_PRIVATE)
+        if (prefs.getLong("sync_backoff_until_ms", 0L) > System.currentTimeMillis()) {
+            return@withContext Result.success()
+        }
         try {
             Drive.sync(applicationContext)
+            prefs.edit().remove("sync_backoff_until_ms").remove("sync_backoff_streak").apply()
             Result.success()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("rate limit", true) || msg.contains("HTTP 429") || msg.contains("HTTP 403")) {
+                val streak = (prefs.getInt("sync_backoff_streak", 0) + 1).coerceAtMost(6)
+                val steps = longArrayOf(60L, 120L, 300L, 600L, 1200L, 1800L)
+                val waitMs = steps[streak - 1] * 1000L
+                prefs.edit()
+                    .putInt("sync_backoff_streak", streak)
+                    .putLong("sync_backoff_until_ms", System.currentTimeMillis() + waitMs)
+                    .apply()
+                return@withContext Result.success()
+            }
             Result.retry()
         }
     }

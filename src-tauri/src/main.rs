@@ -27,14 +27,37 @@ struct WindowGeometry {
 
 const SYNC_DEBOUNCE: Duration = Duration::from_secs(12);
 const SYNC_MAX_WAIT: Duration = Duration::from_secs(60);
-const SYNC_POLL_CONNECTED: Duration = Duration::from_secs(120);
+const ADAPTIVE_POLL_SECS: [u64; 4] = [120, 300, 600, 900]; // 2m -> 5m -> 10m -> 15m idle
+const BACKOFF_POLL_SECS: [u64; 6] = [30, 60, 120, 300, 900, 1800]; // 30s -> 30m cap
 const SYNC_POLL_OFFLINE: Duration = Duration::from_secs(300);
+
+fn apply_jitter(base: Duration, seed: u64) -> Duration {
+    // Deterministic ±15% spread using splitmix64 hash (no extra crate needed).
+    let mut x = seed.wrapping_add(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^= x >> 31;
+    let unit = (x as f64) / (u64::MAX as f64); // 0.0..=1.0
+    let factor = 0.85 + unit * 0.30; // 0.85..=1.15
+    Duration::from_secs_f64((base.as_secs_f64() * factor).max(5.0))
+}
+
+fn parse_retry_after_from_err(err: &str) -> Option<u64> {
+    err.split("retry_after=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|s| s.clamp(5, 1800))
+}
 
 #[derive(Default)]
 struct SyncSchedule {
     dirty_since: Option<Instant>,
     last_edit: Option<Instant>,
     force_now: bool,
+    idle_step: usize,
+    backoff_step: usize,
+    backoff_override_secs: Option<u64>,
 }
 
 impl SyncSchedule {
@@ -43,10 +66,37 @@ impl SyncSchedule {
             self.dirty_since = Some(now);
         }
         self.last_edit = Some(now);
+        self.idle_step = 0;
     }
 
     fn request_immediate(&mut self) {
         self.force_now = true;
+        self.idle_step = 0;
+    }
+
+    fn record_success(&mut self, had_activity: bool) {
+        self.backoff_step = 0;
+        self.backoff_override_secs = None;
+        if had_activity {
+            self.idle_step = 0;
+        } else if self.idle_step + 1 < ADAPTIVE_POLL_SECS.len() {
+            self.idle_step += 1;
+        }
+    }
+
+    fn record_failure(&mut self, retry_after_secs: Option<u64>) {
+        let base = BACKOFF_POLL_SECS[self.backoff_step.min(BACKOFF_POLL_SECS.len() - 1)];
+        if self.backoff_step + 1 < BACKOFF_POLL_SECS.len() {
+            self.backoff_step += 1;
+        }
+        self.backoff_override_secs = Some(retry_after_secs.map(|s| s.clamp(5, 1800)).unwrap_or(base).max(base.min(1800)));
+    }
+
+    fn current_poll_duration(&self) -> Duration {
+        if let Some(secs) = self.backoff_override_secs {
+            return Duration::from_secs(secs);
+        }
+        Duration::from_secs(ADAPTIVE_POLL_SECS[self.idle_step.min(ADAPTIVE_POLL_SECS.len() - 1)])
     }
 
     /// Returns `None` when a sync should run right now, or `Some(wait)` for how long to sleep.
@@ -63,6 +113,9 @@ impl SyncSchedule {
             self.last_edit = None;
             return None;
         }
+        if self.backoff_override_secs.is_some() {
+            return Some(self.current_poll_duration());
+        }
         if let (Some(first), Some(last)) = (self.dirty_since, self.last_edit) {
             let quiet_elapsed = now.saturating_duration_since(last);
             let total_elapsed = now.saturating_duration_since(first);
@@ -75,7 +128,7 @@ impl SyncSchedule {
             let wait_max = SYNC_MAX_WAIT.saturating_sub(total_elapsed);
             return Some(wait_quiet.min(wait_max));
         }
-        Some(SYNC_POLL_CONNECTED)
+        Some(self.current_poll_duration())
     }
 }
 
@@ -771,10 +824,12 @@ fn main() {
                             Some(SYNC_POLL_OFFLINE)
                         }
                     } else if let Ok(mut sched) = state.sync_schedule.lock() {
-                        sched.next_wait(connected, Instant::now())
+                        sched
+                            .next_wait(connected, Instant::now())
+                            .map(|w| if w >= Duration::from_secs(30) { apply_jitter(w, now_ms() as u64) } else { w })
                     } else {
                         Some(if connected {
-                            SYNC_POLL_CONNECTED
+                            apply_jitter(Duration::from_secs(ADAPTIVE_POLL_SECS[0]), now_ms() as u64)
                         } else {
                             SYNC_POLL_OFFLINE
                         })
@@ -799,8 +854,20 @@ fn main() {
                     if connected {
                         let response = dispatch(&sync_root, json!({"op":"sync"}));
                         if response["ok"] == true {
+                            let val = &response["value"];
+                            let had_activity = val["uploaded"] == true
+                                || val["peersMerged"].as_u64().unwrap_or(0) > 0;
+                            if let Ok(mut sched) = state.sync_schedule.lock() {
+                                sched.record_success(had_activity);
+                            }
                             let _ = reminder_wake.try_send(());
                             let _ = sync_handle.emit("workspace-changed", ());
+                        } else {
+                            let err = response["error"].as_str().unwrap_or("");
+                            let retry = parse_retry_after_from_err(err);
+                            if let Ok(mut sched) = state.sync_schedule.lock() {
+                                sched.record_failure(retry);
+                            }
                         }
                     }
                 }
@@ -920,8 +987,8 @@ mod sync_tests {
         let mut sched = SyncSchedule::default();
         let t0 = Instant::now();
 
-        // Idle connected polls at 120s.
-        assert_eq!(sched.next_wait(true, t0), Some(SYNC_POLL_CONNECTED));
+        // Idle connected starts at 2m.
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(120)));
 
         // First edit schedules ~12s quiet debounce.
         sched.mark_dirty(t0);
@@ -935,7 +1002,7 @@ mod sync_tests {
         // Quiet for 12s triggers immediate sync (None) and clears dirty state.
         let t17 = t5 + SYNC_DEBOUNCE;
         assert_eq!(sched.next_wait(true, t17), None);
-        assert_eq!(sched.next_wait(true, t17), Some(SYNC_POLL_CONNECTED));
+        assert_eq!(sched.next_wait(true, t17), Some(Duration::from_secs(120)));
 
         // Continuous edits still flush at SYNC_MAX_WAIT.
         sched.mark_dirty(t17);
@@ -943,6 +1010,44 @@ mod sync_tests {
         sched.mark_dirty(t_late);
         assert_eq!(sched.next_wait(true, t_late), Some(Duration::from_secs(5)));
         assert_eq!(sched.next_wait(true, t17 + SYNC_MAX_WAIT), None);
+    }
+
+    #[test]
+    fn sync_schedule_adaptive_backoff_and_jitter() {
+        let mut sched = SyncSchedule::default();
+        let t0 = Instant::now();
+
+        // Idle steps up 2m -> 5m -> 10m -> 15m cap.
+        sched.record_success(false);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(300)));
+        sched.record_success(false);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(600)));
+        sched.record_success(false);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(900)));
+        sched.record_success(false);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(900)));
+
+        // Activity resets idle back to active 2m.
+        sched.record_success(true);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(120)));
+
+        // Backoff progression + Retry-After clamp.
+        sched.record_failure(None);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(30)));
+        sched.record_failure(Some(240));
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(240)));
+        assert_eq!(
+            parse_retry_after_from_err("Google Drive rate limit reached (HTTP 429). retry_after=90"),
+            Some(90)
+        );
+        sched.record_success(false);
+        assert_eq!(sched.next_wait(true, t0), Some(Duration::from_secs(300)));
+
+        // Jitter stays within ±15% bounds.
+        for seed in 0..32u64 {
+            let d = apply_jitter(Duration::from_secs(100), seed).as_secs();
+            assert!((85..=115).contains(&d), "jitter out of range: {d}");
+        }
     }
 
     #[test]

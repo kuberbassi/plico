@@ -532,8 +532,35 @@ fn access_token(store: &Store, http: &Client) -> Result<String> {
         .ok_or("Connect Google Drive first".into())
 }
 
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(5, 1800))
+}
+
+fn check_drive_status(resp: &reqwest::blocking::Response, context: &str) -> Result<()> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let code = status.as_u16();
+    if code == 403 || code == 429 {
+        let retry = parse_retry_after_secs(resp.headers())
+            .map(|s| format!(" retry_after={s}"))
+            .unwrap_or_default();
+        return Err(format!(
+            "Google Drive rate limit reached (HTTP {code}). Backing off automatically.{retry}"
+        )
+        .into());
+    }
+    Err(format!("Google Drive returned HTTP {code} while {context}.").into())
+}
+
 pub fn sync(store: &mut Store) -> Result<Value> {
     let _sync = SYNC.lock().map_err(|_| "Sync lock failed")?;
+    let started = Instant::now();
     let http = client()?;
     let token = access_token(store, &http)?;
     let device = match store.setting("device_id")? {
@@ -548,17 +575,24 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     let mut own_id = None;
     let mut page = String::new();
     let mut merged_peers = 0usize;
+    let mut skipped_peers = 0usize;
+    let mut list_requests = 0u64;
+    let mut download_requests = 0u64;
+    let mut upload_requests = 0u64;
     loop {
         let mut request = http.get(DRIVE).bearer_auth(&token).query(&[
             ("spaces", "appDataFolder"),
             ("q", "trashed = false and name contains 'plico-'"),
-            ("fields", "nextPageToken,files(id,name,size)"),
+            ("fields", "nextPageToken,files(id,name,size,modifiedTime)"),
             ("pageSize", "1000"),
         ]);
         if !page.is_empty() {
             request = request.query(&[("pageToken", &page)]);
         }
-        let response: Value = request.send()?.error_for_status()?.json()?;
+        list_requests += 1;
+        let resp = request.send()?;
+        check_drive_status(&resp, "checking peer devices")?;
+        let response: Value = resp.json()?;
         if let Some(files) = response["files"].as_array() {
             for file in files {
                 let raw_id = require(file, "id")?;
@@ -572,24 +606,34 @@ pub fn sync(store: &mut Store) -> Result<Value> {
                     // Never download & re-merge our own previous snapshot.
                     continue;
                 }
+                let peer_mod = file["modifiedTime"].as_str().unwrap_or("");
+                let mod_key = format!("peer_mod_{id}");
+                if !peer_mod.is_empty() && store.setting(&mod_key)?.as_deref() == Some(peer_mod) {
+                    skipped_peers += 1;
+                    continue;
+                }
                 if let Some(size) = file["size"].as_str().and_then(|s| s.parse::<usize>().ok()) {
                     if size > MAX_SYNC_BYTES {
                         return Err("Remote sync file exceeds 25 MB limit".into());
                     }
                 }
-                let bytes = http
+                download_requests += 1;
+                let dl_resp = http
                     .get(format!("{DRIVE}/{id}"))
                     .bearer_auth(&token)
                     .query(&[("alt", "media")])
-                    .send()?
-                    .error_for_status()?
-                    .bytes()?;
+                    .send()?;
+                check_drive_status(&dl_resp, "downloading peer snapshot")?;
+                let bytes = dl_resp.bytes()?;
                 if bytes.len() > MAX_SYNC_BYTES {
                     return Err("Remote sync file exceeds 25 MB limit".into());
                 }
                 let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
                 let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
                 store.merge(snapshot)?;
+                if !peer_mod.is_empty() {
+                    store.set_setting(&mod_key, peer_mod)?;
+                }
                 merged_peers += 1;
             }
         }
@@ -598,41 +642,78 @@ pub fn sync(store: &mut Store) -> Result<Value> {
             break;
         }
     }
-    let data = {
+    let (data, local_hash) = {
         let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
         store.purge_bin(crate::now())?;
-        serde_json::to_string(&store.sync_snapshot()?)?
+        let payload = serde_json::to_string(&store.sync_snapshot()?)?;
+        let hash = hex_sha256(payload.as_bytes());
+        (payload, hash)
     };
     if data.len() > MAX_SYNC_BYTES {
         return Err("Local workspace snapshot exceeds 25 MB sync limit".into());
     }
+    let prev_hash = store.setting("last_synced_hash")?.unwrap_or_default();
+    let needs_upload = own_id.is_none() || merged_peers > 0 || prev_hash != local_hash;
+    let mut uploaded = false;
     // Each device writes its own snapshot; simultaneous uploads cannot overwrite another device.
-    if let Some(id) = own_id {
-        http.patch(format!("{UPLOAD}/{id}?uploadType=media"))
-            .bearer_auth(&token)
-            .header("Content-Type", "application/json")
-            .body(data)
-            .send()?
-            .error_for_status()?;
-    } else {
-        let metadata =
-            json!({"name":own_name,"parents":["appDataFolder"],"mimeType":"application/json"});
-        let boundary = format!("plico-{}", Uuid::new_v4());
-        let body = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n{data}\r\n--{boundary}--\r\n");
-        http.post(format!("{UPLOAD}?uploadType=multipart"))
-            .bearer_auth(&token)
-            .header(
-                "Content-Type",
-                format!("multipart/related; boundary={boundary}"),
-            )
-            .body(body)
-            .send()?
-            .error_for_status()?;
+    if needs_upload {
+        upload_requests += 1;
+        if let Some(id) = own_id {
+            let up_resp = http
+                .patch(format!("{UPLOAD}/{id}?uploadType=media"))
+                .bearer_auth(&token)
+                .header("Content-Type", "application/json")
+                .body(data)
+                .send()?;
+            check_drive_status(&up_resp, "uploading local snapshot")?;
+        } else {
+            let metadata =
+                json!({"name":own_name,"parents":["appDataFolder"],"mimeType":"application/json"});
+            let boundary = format!("plico-{}", Uuid::new_v4());
+            let body = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n{data}\r\n--{boundary}--\r\n");
+            let up_resp = http
+                .post(format!("{UPLOAD}?uploadType=multipart"))
+                .bearer_auth(&token)
+                .header(
+                    "Content-Type",
+                    format!("multipart/related; boundary={boundary}"),
+                )
+                .body(body)
+                .send()?;
+            check_drive_status(&up_resp, "creating local snapshot")?;
+        }
+        uploaded = true;
     }
     let synced_at = now();
     {
         let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
         store.set_setting("last_sync", &synced_at.to_string())?;
+        if uploaded {
+            store.set_setting("last_synced_hash", &local_hash)?;
+        }
     }
-    Ok(json!({"ok": true, "syncedAt": synced_at, "peersMerged": merged_peers}))
+    Ok(json!({
+        "ok": true,
+        "syncedAt": synced_at,
+        "peersMerged": merged_peers,
+        "skippedPeers": skipped_peers,
+        "uploaded": uploaded,
+        "skippedUpload": !uploaded,
+        "metrics": {
+            "listRequests": list_requests,
+            "downloadRequests": download_requests,
+            "uploadRequests": upload_requests,
+            "durationMs": started.elapsed().as_millis() as u64,
+        }
+    }))
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
