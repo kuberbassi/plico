@@ -566,6 +566,12 @@ fn toast(title: &str) -> windows::core::Result<()> {
 fn test_notification() -> Result<(), String> {
     #[cfg(windows)]
     {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
         toast_with_options(
             "Plico reminder test",
             "Desktop reminder notifications are working.",
@@ -584,8 +590,19 @@ fn register_toast_identity() -> Result<(), Box<dyn std::error::Error>> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu.create_subkey("Software\\Classes\\AppUserModelId\\com.plico.app")?;
         key.set_value("DisplayName", &"Plico")?;
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = key.set_value("IconUri", &exe.display().to_string());
+        // Windows Toast Action Center requires a PNG/ICO file for IconUri (not an .exe path).
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let icon_dir = PathBuf::from(local).join("Plico");
+            let icon_path = icon_dir.join("toast-icon.png");
+            if std::fs::create_dir_all(&icon_dir).is_ok() {
+                let bytes = include_bytes!("../icons/icon.png");
+                if !icon_path.exists() || std::fs::metadata(&icon_path).map(|m| m.len() != bytes.len() as u64).unwrap_or(true) {
+                    let _ = std::fs::write(&icon_path, bytes);
+                }
+                if icon_path.exists() {
+                    let _ = key.set_value("IconUri", &icon_path.display().to_string());
+                }
+            }
         }
     }
     unsafe {

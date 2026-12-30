@@ -163,30 +163,41 @@ fun AndroidUpdateCard() {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TextButton(enabled = !checking && !downloading, onClick = ::checkNow) {
+            val found = release
+            if (found != null) {
+                TextButton(onClick = {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(found.releaseUrl)))
+                }) { Text("Notes", maxLines = 1) }
+            }
+            androidx.compose.material3.OutlinedButton(
+                enabled = !checking && !downloading,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                onClick = ::checkNow,
+            ) {
                 if (checking) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
                 }
-                Text(if (checking) "Checking..." else "Check now")
+                Text(if (checking) "Checking..." else "Check now", maxLines = 1)
             }
-            val found = release
             if (found != null) {
-                Button(enabled = !downloading, onClick = { downloadAndInstall(found) }) {
+                Button(
+                    enabled = !downloading,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    onClick = { downloadAndInstall(found) },
+                ) {
                     if (downloading) {
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text(if (downloading) "Installing..." else "Install v${found.version}")
+                    Text(if (downloading) "Installing..." else "Install v${found.version}", maxLines = 1)
                 }
-                TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(found.releaseUrl)))
-                }) { Text("Notes") }
             }
         }
     }

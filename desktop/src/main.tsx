@@ -232,10 +232,10 @@ function App() {
   useEffect(() => {
     const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
     const LAST_CHECK_KEY = "plico-last-update-check-ms";
-    const run = async () => {
-      if (document.hidden) return;
+    const run = async (forceColdStart = false) => {
+      if (document.hidden && !forceColdStart) return;
       const last = Number(localStorage.getItem(LAST_CHECK_KEY) || "0");
-      if (last && Date.now() - last < CHECK_INTERVAL_MS) return;
+      if (!forceColdStart && last && Date.now() - last < CHECK_INTERVAL_MS) return;
       try {
         const res = await invoke<{ updateAvailable: boolean; latestVersion?: string }>("check_for_update");
         localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
@@ -247,8 +247,9 @@ function App() {
         // Silent background check: ignore offline or unpublished releases.
       }
     };
-    const first = setTimeout(() => { void run(); }, 10_000);
-    const interval = setInterval(() => { void run(); }, CHECK_INTERVAL_MS);
+    // Always check once on every cold start (after UI settles), then every 6 hours.
+    const first = setTimeout(() => { void run(true); }, 2_500);
+    const interval = setInterval(() => { void run(false); }, CHECK_INTERVAL_MS);
     return () => { clearTimeout(first); clearInterval(interval); };
   }, []);
 
@@ -621,7 +622,15 @@ function App() {
     );
 
   const notes = visible.filter(item => item.kind === "note");
-  const todos = visible.filter(item => item.kind === "todo");
+  // On All items / grouped views, keep Todos in their manual/created order so sort filters only affect Notes.
+  const todos = useMemo(
+    () =>
+      visible
+        .filter(item => item.kind === "todo")
+        .slice()
+        .sort((a, b) => (view === "recent" ? (b.openedAt ?? 0) - (a.openedAt ?? 0) : b.createdAt - a.createdAt || b.id.localeCompare(a.id))),
+    [visible, view],
+  );
   const completedCount = todos.filter(item => item.completed).length;
   const grouped = view === "all" || !!currentFolder || ((query || view === "favorites" || view === "recent" || view === "archive") && notes.length > 0 && todos.length > 0);
   const canAdd = view !== "archive" && view !== "bin" && !query;

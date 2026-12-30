@@ -329,7 +329,8 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         if (bubbleTimer.current !== null) window.clearTimeout(bubbleTimer.current);
         bubbleTimer.current = window.setTimeout(() => {
           if (!editor.isDestroyed && !editor.state.selection.empty && editor.isFocused) {
-            setSelection({...positionAt(editor,editor.state.selection.from,true,292,42),from:editor.state.selection.from,to:editor.state.selection.to});
+            const hasLink = !!findLinkInSelection(editor);
+            setSelection({...positionAt(editor,editor.state.selection.from,true,292,hasLink?80:42),from:editor.state.selection.from,to:editor.state.selection.to});
           }
         }, 45);
       }

@@ -200,6 +200,9 @@
 .settings-icon { display: grid; place-items: center; background: var(--raised); color: var(--accent-text); width: 39px; height: 39px; border-radius: 11px; flex-shrink: 0; }
 .setting-section-title p { margin: 3px 0 0; font-size: 12px; line-height: 1.4; }
 .setting-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.setting-actions.update-actions { justify-content: flex-end; gap: 8px; padding-top: 10px; }
+.setting-actions.update-actions > button { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+.setting-actions.update-actions > .update-notes-btn { margin-right: auto; }
 .connect-drive { width: 100%; justify-content: center; }
 .setting-row { display: flex; align-items: center; gap: 14px; justify-content: space-between; }
 .setting-row strong { font-size: 14px; font-weight: 600; }

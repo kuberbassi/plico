@@ -1043,7 +1043,13 @@ private fun WorkspaceContent(
     val titleEntries=if(subfolders.isEmpty())1 else 2
     val grouped=query.isBlank()&&(page=="all"||currentFolder!=null)
     val noteItems=remember(items){items.filter{it.kind=="note"}}
-    val todoItems=remember(items){items.filter{it.kind=="todo"}}
+    // On All items / grouped views, keep Todos in their manual/created order so sort filters only affect Notes.
+    val todoItems=remember(items,page){
+        items.filter{it.kind=="todo"}.sortedWith(
+            if(page=="recent") compareByDescending<Item>{it.opened?:0L}
+            else compareByDescending<Item>{it.created}.thenByDescending{it.id}
+        )
+    }
     val displayItems=if(grouped)todoItems+noteItems else items
     LaunchedEffect(focusTodo,items.size){
         if(focusTodo!=null){

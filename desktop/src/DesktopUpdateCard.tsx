@@ -160,9 +160,9 @@ export function DesktopUpdateCard() {
           <div className="update-progress-bar" style={{ width: `${progress.percent}%` }} />
         </div>
       )}
-      <div className="setting-actions" style={{ marginTop: 10 }}>
+      <div className="setting-actions update-actions">
         {info?.updateAvailable && (
-          <button type="button" className="text-button" onClick={openRelease}>
+          <button type="button" className="text-button update-notes-btn" onClick={openRelease}>
             Notes <ArrowSquareOut size={14} />
           </button>
         )}
