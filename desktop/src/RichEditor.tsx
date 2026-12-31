@@ -1,6 +1,7 @@
 import {createPortal} from "react-dom";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {Editor, EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps} from "@tiptap/react";
+import {TextSelection} from "@tiptap/pm/state";
 import {Callout,calloutKinds} from "./Callout";
 import {Embed, type LinkPreviewData} from "./Embed";
 import {PlicoHighlight, TextColor, HIGHLIGHT_SWATCHES, TEXT_SWATCHES} from "./colorMarks";
@@ -94,6 +95,59 @@ function matchesMarkdown(text: string) {
     || /(?:^|\n):::(?:callout|details|info|information|tip|hint|warning|warn|caution|danger|alert|important|note)\b/i.test(text)
     || /<aside\b[^>]*>[\s\S]*?<\/aside>/i.test(text)
     || /\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\n]+\)|!\[[^\]\n]*\]\([^)\n]+\)|~~[^~\n]+~~/.test(text);
+}
+
+const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+const SPACE_CHAR_RE = /\s/u;
+
+function findTextblockBoundary(doc: Editor["state"]["doc"], pos: number, dir: -1 | 1): number | null {
+  const $pos = doc.resolve(pos);
+  if ($pos.depth < 1) return null;
+  const edge = Math.max(0, Math.min(dir === 1 ? $pos.end() + 1 : $pos.start() - 1, doc.content.size));
+  const next = TextSelection.findFrom(doc.resolve(edge), dir, true);
+  if (!next) return null;
+  return dir === 1 ? next.$to.end() : next.$from.start();
+}
+
+function wordBoundaryPos(doc: Editor["state"]["doc"], pos: number, dir: -1 | 1): number {
+  const $pos = doc.resolve(pos);
+  if (!$pos.parent.isTextblock) {
+    const next = TextSelection.findFrom($pos, dir, true);
+    return next ? next.from : pos;
+  }
+  const blockStart = $pos.start();
+  const offset = $pos.parentOffset;
+  const text = $pos.parent.textBetween(0, $pos.parent.content.size, "\n", "\ufffc");
+  if (dir === 1) {
+    if (offset >= text.length) {
+      const next = TextSelection.findFrom(doc.resolve(Math.min($pos.end() + 1, doc.content.size)), 1, true);
+      return next ? next.from : pos;
+    }
+    let i = offset;
+    while (i < text.length && SPACE_CHAR_RE.test(text[i])) i++;
+    if (i < text.length) {
+      const isWord = WORD_CHAR_RE.test(text[i]);
+      while (i < text.length && !SPACE_CHAR_RE.test(text[i]) && WORD_CHAR_RE.test(text[i]) === isWord) i++;
+    }
+    return blockStart + i;
+  }
+  if (offset <= 0) {
+    const prev = TextSelection.findFrom(doc.resolve(Math.max($pos.start() - 1, 0)), -1, true);
+    return prev ? prev.to : pos;
+  }
+  let i = offset;
+  while (i > 0 && SPACE_CHAR_RE.test(text[i - 1])) i--;
+  if (i > 0) {
+    const isWord = WORD_CHAR_RE.test(text[i - 1]);
+    while (i > 0 && !SPACE_CHAR_RE.test(text[i - 1]) && WORD_CHAR_RE.test(text[i - 1]) === isWord) i--;
+  }
+  return blockStart + i;
+}
+
+function docEdgePos(doc: Editor["state"]["doc"], dir: -1 | 1): number {
+  const edge = dir === -1 ? 0 : doc.content.size;
+  const found = TextSelection.findFrom(doc.resolve(edge), dir === -1 ? 1 : -1, true);
+  return found ? (dir === -1 ? found.from : found.to) : edge;
 }
 
 function mimeFor(name: string) {
@@ -623,43 +677,93 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
         }
         return false;
       },
-      handleKeyDown:(_view,event)=>{
+      handleKeyDown:(view,event)=>{
         const current=editorRef.current;
-        if(current&&(event.ctrlKey||event.metaKey)&&!event.shiftKey&&!event.altKey){
+        if(event.isComposing)return false;
+        const slashState=slashRef.current;
+        if(slashState&&current){
+          const commands=findCommands(slashState.query);
+          if(event.key==="Escape"){dismissed.current=slashState.range;hideSlash();return true;}
+          if(event.key==="ArrowDown"||event.key==="ArrowUp"){
+            if(commands.length){indexRef.current=(indexRef.current+(event.key==="ArrowDown"?1:-1)+commands.length)%commands.length;setActiveIndex(indexRef.current);}
+            return true;
+          }
+          if(event.key==="Enter"&&commands.length){execute(current,commands[indexRef.current%commands.length]);return true;}
+        }
+        if(current){
+          const mod=event.ctrlKey||event.metaKey;
           const k=event.key.toLowerCase();
-          if(k==="k"){
+          // Native word/block/document navigation and selection shortcuts.
+          if(mod&&!event.altKey&&(event.key==="ArrowLeft"||event.key==="ArrowRight")){
             event.preventDefault();
-            event.stopPropagation();
-            const sel=current.state.selection;
-            const range={from:sel.from,to:sel.to};
-            const existingHref=String(current.getAttributes("link").href??"");
-            const existingLabel=current.state.doc.textBetween(range.from,range.to);
-            setLinkCopied(false);
-            setSelection(null);
-            setLink({value:existingHref,label:existingLabel,range,position:positionAt(current,range.from,true),mode:"edit"});
+            const dir=event.key==="ArrowRight"?1:-1;
+            const {doc,selection}=view.state;
+            const nextHead=wordBoundaryPos(doc,selection.head,dir);
+            const anchor=event.shiftKey?selection.anchor:nextHead;
+            const tr=view.state.tr.setSelection(TextSelection.create(doc,anchor,nextHead)).scrollIntoView();
+            view.dispatch(tr);
             return true;
           }
-          if(k==="d"){
+          if(mod&&event.shiftKey&&!event.altKey&&(event.key==="ArrowUp"||event.key==="ArrowDown")){
             event.preventDefault();
-            event.stopPropagation();
-            const $from=current.state.selection.$from;
-            if($from.depth>=1){
-              const from=$from.before(1);
-              const node=$from.node(1);
-              current.chain().insertContentAt(from+node.nodeSize,node.toJSON()).focus().run();
+            const dir=event.key==="ArrowDown"?1:-1;
+            const {doc,selection}=view.state;
+            const $head=doc.resolve(selection.head);
+            const edge=$head.parent.isTextblock?(dir===1?$head.end():$head.start()):selection.head;
+            const nextHead=edge!==selection.head?edge:(findTextblockBoundary(doc,selection.head,dir)??edge);
+            const tr=view.state.tr.setSelection(TextSelection.create(doc,selection.anchor,nextHead)).scrollIntoView();
+            view.dispatch(tr);
+            return true;
+          }
+          if(mod&&event.shiftKey&&!event.altKey&&(event.key==="Home"||event.key==="End")){
+            event.preventDefault();
+            const dir=event.key==="End"?1:-1;
+            const {doc,selection}=view.state;
+            const nextHead=docEdgePos(doc,dir);
+            const tr=view.state.tr.setSelection(TextSelection.create(doc,selection.anchor,nextHead)).scrollIntoView();
+            view.dispatch(tr);
+            return true;
+          }
+          if(mod&&!event.shiftKey&&!event.altKey){
+            if(k==="k"){
+              event.preventDefault();
+              event.stopPropagation();
+              const sel=current.state.selection;
+              const range={from:sel.from,to:sel.to};
+              const existingHref=String(current.getAttributes("link").href??"");
+              const existingLabel=current.state.doc.textBetween(range.from,range.to);
+              setLinkCopied(false);
+              setSelection(null);
+              setLink({value:existingHref,label:existingLabel,range,position:positionAt(current,range.from,true),mode:"edit"});
+              return true;
             }
-            return true;
+            if(k==="d"){
+              event.preventDefault();
+              event.stopPropagation();
+              const $from=current.state.selection.$from;
+              if($from.depth>=1){
+                const from=$from.before(1);
+                const node=$from.node(1);
+                current.chain().insertContentAt(from+node.nodeSize,node.toJSON()).focus().run();
+              }
+              return true;
+            }
+            if(k==="e"){
+              event.preventDefault();
+              event.stopPropagation();
+              current.chain().focus().toggleCode().run();
+              return true;
+            }
+          }
+          if(mod&&event.shiftKey&&!event.altKey){
+            if(k==="x"){event.preventDefault();event.stopPropagation();current.chain().focus().toggleStrike().run();return true;}
+            if(k==="h"){event.preventDefault();event.stopPropagation();current.chain().focus().toggleHighlight({color:"yellow"}).run();return true;}
+          }
+          if(mod&&event.altKey&&!event.shiftKey){
+            if(k==="0"){event.preventDefault();event.stopPropagation();current.chain().focus().setParagraph().run();return true;}
+            if(k==="1"||k==="2"||k==="3"){event.preventDefault();event.stopPropagation();current.chain().focus().toggleHeading({level:Number(k) as 1|2|3}).run();return true;}
           }
         }
-        const state=slashRef.current;
-        if(!state||!current)return false;
-        const commands=findCommands(state.query);
-        if(event.key==="Escape"){dismissed.current=state.range;hideSlash();return true;}
-        if(event.key==="ArrowDown"||event.key==="ArrowUp"){
-          if(commands.length){indexRef.current=(indexRef.current+(event.key==="ArrowDown"?1:-1)+commands.length)%commands.length;setActiveIndex(indexRef.current);}
-          return true;
-        }
-        if(event.key==="Enter"&&commands.length){execute(current,commands[indexRef.current%commands.length]);return true;}
         return false;
       },
     },
@@ -687,7 +791,7 @@ export function RichEditor({value,onChange,services,onReformat,onReady,onFocusCh
     const onHidden=()=>{if(document.hidden)flushChange();};
     document.addEventListener("visibilitychange",onHidden);
     window.addEventListener("pagehide",flushChange);
-    return()=>{flushChange();cancelGutterHide();document.removeEventListener("visibilitychange",onHidden);window.removeEventListener("pagehide",flushChange);};
+    return()=>{flushChange();cancelGutterHide();if(bubbleTimer.current!==null){window.clearTimeout(bubbleTimer.current);bubbleTimer.current=null;}document.removeEventListener("visibilitychange",onHidden);window.removeEventListener("pagehide",flushChange);};
   },[flushChange]);
   useEffect(()=>{
     if(!editor||value===lastEmitted.current)return;

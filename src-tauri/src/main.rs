@@ -462,7 +462,75 @@ async fn release_hidden_window(app: AppHandle, generation: u64) -> Result<(), St
         }
         window.destroy().map_err(|error| error.to_string())?;
     }
+    trim_process_tree();
     Ok(())
+}
+
+#[cfg(windows)]
+fn trim_process_tree() {
+    use std::collections::HashSet;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, SetProcessWorkingSetSize,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    };
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+        let mut entries: Vec<(u32, u32)> = Vec::with_capacity(256);
+        let mut pe = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut pe).is_ok() {
+            loop {
+                entries.push((pe.th32ProcessID, pe.th32ParentProcessID));
+                if Process32NextW(snap, &mut pe).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+
+        let root_pid = std::process::id();
+        let mut owned = HashSet::from([root_pid]);
+        for _ in 0..3 {
+            let mut added = false;
+            for &(pid, ppid) in &entries {
+                if owned.contains(&ppid) && owned.insert(pid) {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        let access = PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION;
+        for pid in owned {
+            if pid == root_pid {
+                continue;
+            }
+            if let Ok(proc_handle) = OpenProcess(access, false, pid) {
+                let _ = SetProcessWorkingSetSize(proc_handle, usize::MAX, usize::MAX);
+                let _ = CloseHandle(proc_handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_process_tree() {}
+
+#[tauri::command]
+fn trim_memory() {
+    std::thread::spawn(trim_process_tree);
 }
 
 #[tauri::command]
@@ -614,7 +682,15 @@ fn register_toast_identity() -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     let background = std::env::args().any(|arg| arg == "--background");
     #[cfg(windows)]
-    let _ = register_toast_identity();
+    {
+        if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+            std::env::set_var(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--disable-features=msEdgeSidebarV2,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate --disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=160 --renderer-process-limit=1",
+            );
+        }
+        let _ = register_toast_identity();
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|arg| arg == "--background") {
@@ -969,6 +1045,7 @@ fn main() {
                 }
                 let _ = window.hide();
                 let _ = window.emit("workspace-backgrounded", generation);
+                std::thread::spawn(trim_process_tree);
             }
             tauri::WindowEvent::ThemeChanged(_) => {
                 #[cfg(windows)]
@@ -983,6 +1060,7 @@ fn main() {
             startup_enabled,
             set_startup,
             release_hidden_window,
+            trim_memory,
             take_pending_tray_action,
             quit_plico,
             test_notification,

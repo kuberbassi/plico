@@ -209,17 +209,25 @@ function App() {
     refresh().catch(report);
     const reminder = listen<Item>("reminder", event => { setNotice(`Reminder · ${titleOf(event.payload)}`); refresh().catch(report); });
     const changed = listen("workspace-changed", () => { if (!document.hidden) refresh().catch(report); });
-    const visibility = () => { if (document.hidden) void flushEdits(); else refresh().catch(report); };
+    let trimTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelTrim = () => { if (trimTimer !== null) { clearTimeout(trimTimer); trimTimer = null; } };
+    const visibility = () => {
+      if (document.hidden) void flushEdits();
+      else { cancelTrim(); refresh().catch(report); }
+    };
     document.addEventListener("visibilitychange", visibility);
     const hidden = listen("workspace-backgrounded", async () => {
       // Keep the WebView2 window hidden & warm so reopening from the tray is instant.
       await flushEdits();
+      cancelTrim();
+      trimTimer = setTimeout(() => { if (document.hidden) void invoke("trim_memory").catch(() => {}); }, 8_000);
     });
-    const quit = listen("workspace-quit", async () => { await flushEdits(); await invoke("quit_plico").catch(report); });
+    const quit = listen("workspace-quit", async () => { cancelTrim(); await flushEdits(); await invoke("quit_plico").catch(report); });
     const runTrayAction = (action: string | null) => { if (action) trayActionRef.current(action); };
     const trayEvent = listen<string>("tray-action", event => { runTrayAction(event.payload); });
     invoke<string | null>("take_pending_tray_action").then(runTrayAction).catch(() => {});
     return () => {
+      cancelTrim();
       document.removeEventListener("visibilitychange", visibility);
       reminder.then(stop => stop());
       changed.then(stop => stop());
@@ -280,7 +288,7 @@ function App() {
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "k") {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault(); setShowNav(true); requestAnimationFrame(() => search.current?.focus());
       }
       if (event.key === "Escape") { setMenu(null); setModal(null); }
@@ -563,10 +571,8 @@ function App() {
     item.kind === "todo" ? (
       <motion.div
         ref={el => { if (el) todoRowRefs.current.set(item.id, el); else todoRowRefs.current.delete(item.id); }}
-        layout="position"
-        layoutId={"entry-" + item.id}
-        initial={{ opacity: 0, y: -16, scale: 0.97 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
+        initial={{ opacity: 0, y: -12 }}
+        animate={{ opacity: 1, y: 0 }}
         transition={{ type: "spring", stiffness: 400, damping: 28 }}
         className={"stack-row todo-row " + (item.completed ? "done" : "")}
         key={item.id}
@@ -601,10 +607,8 @@ function App() {
       </motion.div>
     ) : (
       <motion.div
-        layoutId={"entry-" + item.id}
-        layout="position"
         whileHover={{ y: -3 }}
-        whileTap={{ scale: 0.96 }}
+        whileTap={{ scale: 0.97 }}
         transition={{ type: "spring", stiffness: 360, damping: 26 }}
         key={item.id}
         className="stack-row note-row note-card"
@@ -740,10 +744,9 @@ function App() {
                 <motion.article
                   className="document-page"
                   key={activeItem.id}
-                  layoutId={"entry-" + activeItem.id}
-                  transition={{ layout: { type: "spring", stiffness: 380, damping: 34 }, opacity: { duration: 0.16 } }}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
+                  transition={{ opacity: { duration: 0.16 }, y: { type: "spring", stiffness: 380, damping: 34 } }}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
                 >
                   <div className="document-header">
                     {activeItem.kind === "todo" && (
