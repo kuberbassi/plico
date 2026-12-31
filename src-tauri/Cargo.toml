@@ -1,6 +1,6 @@
 [package]
 name = "plico"
-version = "1.0.25"
+version = "1.0.26"
 edition = "2021"
 description = "Notes. Todos. Clarity."
 authors = ["Kuber Bassi <me@kuberbassi.com>"]
