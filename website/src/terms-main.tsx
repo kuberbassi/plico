@@ -10,7 +10,7 @@ createRoot(document.getElementById("root")!).render(
       kind="terms"
       title="Terms of Service"
       subtitle="Clear, straightforward terms for using Plico and its optional cloud integrations."
-      updated="December 29, 2026"
+      updated="December 31, 2026"
     >
       <section>
         <h2>1. Acceptance of terms</h2>
@@ -47,9 +47,10 @@ createRoot(document.getElementById("root")!).render(
         <h2>4. Optional third-party services</h2>
         <p>
           Plico offers optional integrations with <strong>Google Drive</strong> (<code>drive.appdata</code> sync),{" "}
-          <strong>Google Gemini</strong> (bring-your-own-key formatting), and <strong>GitHub Releases</strong>{" "}
-          (software downloads and update checks). Your use of those services is also subject to their respective terms
-          and privacy policies. You are responsible for any API usage or quota associated with your own Gemini API key.
+          <strong>Google Gemini</strong> (bring-your-own-key formatting and table organization), external link preview
+          hosts, and <strong>GitHub Releases</strong> (software downloads and update checks). Your use of those services
+          is also subject to their respective terms and privacy policies. You are responsible for any API usage or quota
+          associated with your own Gemini API key.
         </p>
       </section>
 
