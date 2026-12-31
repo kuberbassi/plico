@@ -344,7 +344,8 @@
 .callout-picker button span:nth-child(2) { flex: 1; }
 .callout-picker-dot { display: grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; }
 .callout-picker-remove { border-top: 1px solid var(--line) !important; margin-top: 3px; padding-top: 9px !important; color: #db6a72 !important; }
-.block-drop-line { position: fixed; z-index: 41; height: 3px; border-radius: 999px; background: var(--accent); pointer-events: none; box-shadow: 0 0 0 2px color-mix(in srgb,var(--accent),transparent 78%); }
+.block-drop-line { position: fixed; z-index: 41; height: 3px; border-radius: 999px; background: var(--accent); pointer-events: none; box-shadow: 0 0 0 2px color-mix(in srgb,var(--accent),transparent 76%); }
+.block-drop-line::before { content: ""; position: absolute; left: -4px; top: 50%; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); transform: translateY(-50%); box-shadow: 0 0 0 2px var(--popover); }
 .gutter-drag-handle { cursor: grab; touch-action: none; }
 .gutter-drag-handle:active { cursor: grabbing; }
 body.is-dragging-block, body.is-dragging-block * { cursor: grabbing !important; user-select: none !important; }

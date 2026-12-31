@@ -9,10 +9,18 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
+import android.graphics.BlendMode
+import android.graphics.Matrix
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
+import android.os.Build
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -50,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -103,69 +113,89 @@ val PlicoTypography = Typography(
     labelSmall = TextStyle(fontFamily = PlicoBodyFont, fontWeight = FontWeight.Medium, fontSize = 11.sp),
 )
 
-@Composable
-fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
-    // Generated once and tiled with BitmapShader for zero per-frame allocations at 120Hz.
-    val grainPaint = remember(isDark) {
-        val size = 128
-        val pixels = IntArray(size * size)
-        val rng = Random(42)
-        val alpha = if (isDark) 20 else 16
-        for (i in pixels.indices) {
-            val v = rng.nextInt(256)
-            pixels[i] = (alpha shl 24) or (v shl 16) or (v shl 8) or v
+private object SharedGrainTile {
+    @Volatile private var shader: BitmapShader? = null
+
+    fun getPaint(context: Context): android.graphics.Paint {
+        val current = shader ?: synchronized(this) {
+            shader ?: run {
+                val bmp = BitmapFactory.decodeResource(context.applicationContext.resources, R.drawable.plico_grain)
+                BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply {
+                    setLocalMatrix(Matrix().apply { setScale(1.5f, 1.5f) })
+                }.also { shader = it }
+            }
         }
-        val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-        android.graphics.Paint().apply {
-            shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        }
-    }
-    Box(
-        modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    if (isDark) listOf(Color(0xFF162354), Color(0xFF1E3375), Color(0xFF2A4699))
-                    else listOf(Color(0xFF3259E6), Color(0xFF4872F2), Color(0xFF7397FB))
-                )
-            )
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = if (isDark) listOf(Color(0x661C3178), Color.Transparent)
-                    else listOf(Color(0x882447D1), Color.Transparent),
-                    center = Offset(size.width * 0.08f, size.height * 0.08f),
-                    radius = size.height * 0.85f,
-                ),
-                radius = size.height * 0.85f,
-                center = Offset(size.width * 0.08f, size.height * 0.08f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = if (isDark) listOf(Color(0x882F4CA8), Color.Transparent)
-                    else listOf(Color(0x9994B6FF), Color.Transparent),
-                    center = Offset(size.width * 0.50f, size.height * 1.02f),
-                    radius = size.height * 0.85f,
-                ),
-                radius = size.height * 0.85f,
-                center = Offset(size.width * 0.50f, size.height * 1.02f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = if (isDark) listOf(Color(0x66243D8F), Color.Transparent)
-                    else listOf(Color(0x70769BFC), Color.Transparent),
-                    center = Offset(size.width * 0.94f, size.height * 0.22f),
-                    radius = size.height * 0.78f,
-                ),
-                radius = size.height * 0.78f,
-                center = Offset(size.width * 0.94f, size.height * 0.22f),
-            )
-            drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
+        return android.graphics.Paint().apply {
+            this.shader = current
+            alpha = 72 // Matches Desktop --grain-opacity: 0.28
+            isFilterBitmap = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                blendMode = BlendMode.OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.OVERLAY)
             }
         }
     }
+}
+
+@Composable
+fun PlicoGrainBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val grainPaint = remember { SharedGrainTile.getPaint(context) }
+    val baseColors = remember(isDark) {
+        if (isDark) listOf(Color(0xFF162354), Color(0xFF1E3375), Color(0xFF2A4699))
+        else listOf(Color(0xFF3259E6), Color(0xFF4872F2), Color(0xFF7397FB))
+    }
+    Spacer(
+        modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val baseBrush = Brush.verticalGradient(baseColors)
+                val glowBottom = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0xCC2F4CA8), Color.Transparent)
+                    else listOf(Color(0xCC94B6FF), Color.Transparent),
+                    center = Offset(w * 0.50f, h * 1.04f),
+                    radius = max(w, h) * 0.78f,
+                )
+                val glowTopLeft = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0xB31C3178), Color.Transparent)
+                    else listOf(Color(0xC02447D1), Color.Transparent),
+                    center = Offset(w * 0.06f, h * 0.10f),
+                    radius = max(w, h) * 0.62f,
+                )
+                val glowTopRight = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0x99243D8F), Color.Transparent)
+                    else listOf(Color(0xB0355EE8), Color.Transparent),
+                    center = Offset(w * 0.94f, h * 0.12f),
+                    radius = max(w, h) * 0.60f,
+                )
+                val glowMidLeft = Brush.radialGradient(
+                    colors = if (isDark) listOf(Color(0x99213782), Color.Transparent)
+                    else listOf(Color(0xA64D76F4), Color.Transparent),
+                    center = Offset(w * 0.18f, h * 0.68f),
+                    radius = max(w, h) * 0.58f,
+                )
+                val glowBotRight = if (!isDark) Brush.radialGradient(
+                    colors = listOf(Color(0xB0769BFC), Color.Transparent),
+                    center = Offset(w * 0.86f, h * 0.80f),
+                    radius = max(w, h) * 0.62f,
+                ) else null
+                onDrawBehind {
+                    drawRect(baseBrush)
+                    drawRect(glowBottom)
+                    drawRect(glowTopLeft)
+                    drawRect(glowTopRight)
+                    drawRect(glowMidLeft)
+                    if (glowBotRight != null) drawRect(glowBotRight)
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
+                    }
+                }
+            }
+    )
 }
 
 @Composable

@@ -14,19 +14,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -211,6 +207,13 @@ class MainActivity: ComponentActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_BACKGROUND) {
+            WarmEditorPool.trimMemory(hasActiveNote = false)
+        }
+    }
+
     override fun onDestroy() {
         if (!isChangingConfigurations) {
             Drive.cancelPendingOAuth()
@@ -220,7 +223,7 @@ class MainActivity: ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:String?=null,onWidgetActionHandled:()->Unit={}) {
     val isDark=LocalPlicoDark.current
@@ -499,28 +502,27 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
         }
         Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Color.Transparent,contentColor=MaterialTheme.colorScheme.onSurface){ padding ->
-            SharedTransitionLayout(Modifier.padding(padding).consumeWindowInsets(padding).displayCutoutPadding().imePadding().fillMaxSize()) {
-                val sharedScope = this
+            Box(Modifier.padding(padding).consumeWindowInsets(padding).displayCutoutPadding().imePadding().fillMaxSize()) {
                 AnimatedContent(
                     targetState=item?.id,
                     transitionSpec={
-                        (fadeIn(tween(180)) togetherWith fadeOut(tween(140))).using(SizeTransform(clip=false))
+                        if(targetState!=null){
+                            (fadeIn(tween(160))+slideInVertically(spring(dampingRatio=.88f,stiffness=420f)){ it/28 }) togetherWith fadeOut(tween(110))
+                        }else{
+                            fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                        }
                     },
                     label="Workspace to note",
                     modifier=Modifier.fillMaxSize(),
                 ) { screenId ->
-                    val visibility=this
                     val screenItem=entries.find { it.id==screenId }
                     if(screenItem!=null) {
                         key(screenId){
-                            val morph = if(screenItem.kind=="folder") Modifier else sharedScope.noteMorph(
-                                screenItem.id,visibility,restingRadius=0.dp,movingRadius=PlicoMotion.CardRadius,
-                            )
                             var livePainted by remember(screenId){mutableStateOf(false)}
                             Box(Modifier.fillMaxSize()){
                                 // Keep TransitionNotePreview visible underneath while the warm preloaded WebView
                                 // mounts immediately and fades in seamlessly on first paint (zero wait/stall).
-                                Box(morph.fillMaxSize().background(MaterialTheme.colorScheme.surface)){
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)){
                                     if(!livePainted)TransitionNotePreview(screenItem,folders)
                                 }
                                 Editor(screenItem,folders,Modifier.fillMaxSize(),focusTitle==screenItem.id,
@@ -562,7 +564,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                             modifier=Modifier.fillMaxSize(),
                         ) {
                         WorkspaceContent(
-                            modifier=Modifier.fillMaxSize(),sharedScope=sharedScope,visibility=visibility,gridState=gridState,
+                            modifier=Modifier.fillMaxSize(),gridState=gridState,
                             title=if(query.isNotBlank())"Search results" else currentFolder?.displayTitle?:destinations.find{it.id==page}?.label?:"All items",
                             page=page,query=query,items=list,subfolders=folderShelf,
                             currentFolder=currentFolder,focusTodo=focusTodo,
@@ -1021,10 +1023,9 @@ private fun FolderActionsSheet(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun WorkspaceContent(
-    modifier:Modifier,sharedScope:SharedTransitionScope,visibility:AnimatedVisibilityScope,gridState:LazyGridState,
+    modifier:Modifier,gridState:LazyGridState,
     title:String,page:String,query:String,items:List<Item>,subfolders:List<Item>,
     currentFolder:Item?,focusTodo:String?,onQuery:(String)->Unit,onDrawer:()->Unit,
     onCreate:(String)->Unit,onFolder:(Item)->Unit,onOpen:(Item)->Unit,onPatch:(Item,JSONObject)->Unit,
@@ -1051,6 +1052,8 @@ private fun WorkspaceContent(
         )
     }
     val displayItems=if(grouped)todoItems+noteItems else items
+    var draggingTodoId by remember{mutableStateOf<String?>(null)}
+    var todoDropTargetIdx by remember{mutableStateOf<Int?>(null)}
     LaunchedEffect(focusTodo,items.size){
         if(focusTodo!=null){
             val index=displayItems.indexOfFirst{it.id==focusTodo}
@@ -1159,25 +1162,37 @@ private fun WorkspaceContent(
             fun LazyGridScope.drawItems(entries:List<Item>){
                 val todoList=entries.filter{it.kind=="todo"}
                 items(entries,key={it.id},contentType={it.kind},span={target->GridItemSpan(if(target.kind=="note"&&notesLayout=="grid")1 else maxLineSpan)}){ target ->
-                val morph=if(target.kind=="folder")Modifier else sharedScope.noteMorph(target.id,visibility,
-                    restingRadius=if(target.kind=="note")PlicoMotion.CardRadius else 16.dp,movingRadius=0.dp)
-                if(target.kind=="todo")TodoStackRow(target,focusTodo==target.id,onFocusHandled,
-                    onTitle={onPatch(target,obj("title" to it))},onCheck={onPatch(target,obj("completed" to it))},
-                    onNext={if(target.title.isNotBlank()&&!target.archived&&query.isBlank())onNewTodo(target)},
-                    onOpen=onOpen,onPatch=onPatch,onReminder=onReminder,onMove=onMove,onDelete=onDelete,onQuickDelete={onPatch(target,obj("deleted" to true))},
-                    canReorder=query.isBlank()&&page!="recent"&&todoList.size>1,
-                    onMoveStep={ delta ->
-                        val from=todoList.indexOfFirst{it.id==target.id}
-                        val to=(from+delta).coerceIn(0,todoList.lastIndex)
-                        if(from>=0&&from!=to){
-                            val copy=todoList.toMutableList()
-                            val moved=copy.removeAt(from)
-                            copy.add(to,moved)
-                            onReorderTodos(copy)
-                        }
-                    },
-                    modifier=Modifier.animateItem().then(morph))
-                else if(target.kind=="note")NoteCard(target,compact=notesLayout=="list",onOpen={if(target.trashedAt==null)onOpen(target)},modifier=Modifier.animateItem().then(morph),
+                if(target.kind=="todo"){
+                    val idx=todoList.indexOfFirst{it.id==target.id}
+                    val draggedFrom=draggingTodoId?.let{id->todoList.indexOfFirst{it.id==id}}?:-1
+                    val showTop=draggingTodoId!=null&&draggedFrom>=0&&todoDropTargetIdx==idx&&idx<draggedFrom
+                    val showBottom=draggingTodoId!=null&&draggedFrom>=0&&todoDropTargetIdx==idx&&idx>draggedFrom
+                    TodoStackRow(target,focusTodo==target.id,onFocusHandled,
+                        onTitle={onPatch(target,obj("title" to it))},onCheck={onPatch(target,obj("completed" to it))},
+                        onNext={if(target.title.isNotBlank()&&!target.archived&&query.isBlank())onNewTodo(target)},
+                        onOpen=onOpen,onPatch=onPatch,onReminder=onReminder,onMove=onMove,onDelete=onDelete,onQuickDelete={onPatch(target,obj("deleted" to true))},
+                        canReorder=query.isBlank()&&page!="recent"&&todoList.size>1,
+                        itemIndex=idx,
+                        listSize=todoList.size,
+                        showDropBefore=showTop,
+                        showDropAfter=showBottom,
+                        onDragTarget={ nextIdx ->
+                            if(nextIdx==null){draggingTodoId=null;todoDropTargetIdx=null}
+                            else{draggingTodoId=target.id;todoDropTargetIdx=nextIdx}
+                        },
+                        onMoveStep={ delta ->
+                            val from=todoList.indexOfFirst{it.id==target.id}
+                            val to=(from+delta).coerceIn(0,todoList.lastIndex)
+                            if(from>=0&&from!=to){
+                                val copy=todoList.toMutableList()
+                                val moved=copy.removeAt(from)
+                                copy.add(to,moved)
+                                onReorderTodos(copy)
+                            }
+                        },
+                        modifier=Modifier.animateItem(placementSpec=spring(dampingRatio=.78f,stiffness=Spring.StiffnessMediumLow)))
+                }else if(target.kind=="note")NoteCard(target,compact=notesLayout=="list",onOpen={if(target.trashedAt==null)onOpen(target)},
+                    modifier=Modifier.animateItem(placementSpec=spring(dampingRatio=.76f,stiffness=Spring.StiffnessMediumLow)),
                     options={ItemOptions(target,onOpen,onPatch,onReminder,onMove,onDelete)})
                 else Row(Modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(18.dp)).clickable{onFolder(target)}.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
                     PhIcon(R.drawable.ph_folder);Spacer(Modifier.width(12.dp));Text(target.displayTitle,Modifier.weight(1f));PhIcon(R.drawable.ph_caret_right,modifier=Modifier.size(18.dp))
@@ -1185,7 +1200,7 @@ private fun WorkspaceContent(
             }
             }
             if(grouped){
-                item(key="todos-header",span={GridItemSpan(maxLineSpan)}){
+                item(key="todos-header",contentType="section-header",span={GridItemSpan(maxLineSpan)}){
                     Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=2.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
                         Box(Modifier.size(34.dp).clip(PlicoSquircle(11.dp)).background(MaterialTheme.colorScheme.secondaryContainer),contentAlignment=Alignment.Center){
                             PhIcon(R.drawable.ph_list_checks,tint=MaterialTheme.colorScheme.onSecondaryContainer,modifier=Modifier.size(18.dp))
@@ -1196,7 +1211,7 @@ private fun WorkspaceContent(
                         MotionIconButton(onClick={onCreate("todo")}){PhIcon(R.drawable.ph_plus,"Add todo",tint=backdropInk)}
                     }
                 }
-                if(todoItems.isNotEmpty())item(key="todos-progress",span={GridItemSpan(maxLineSpan)}){
+                if(todoItems.isNotEmpty())item(key="todos-progress",contentType="progress",span={GridItemSpan(maxLineSpan)}){
                     val done=todoItems.count{it.completed}
                     val fraction=done.toFloat()/todoItems.size.toFloat()
                     Column(Modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(16.dp)).padding(horizontal=14.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1210,7 +1225,7 @@ private fun WorkspaceContent(
                     }
                 }
                 drawItems(todoItems)
-                item(key="notes-header",span={GridItemSpan(maxLineSpan)}){
+                item(key="notes-header",contentType="section-header",span={GridItemSpan(maxLineSpan)}){
                     Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=10.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
                         Box(Modifier.size(34.dp).clip(PlicoSquircle(11.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){
                             PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(18.dp))
@@ -1220,7 +1235,7 @@ private fun WorkspaceContent(
                         MotionIconButton(onClick={onCreate("note")}){PhIcon(R.drawable.ph_plus,"Add note",tint=backdropInk)}
                     }
                 }
-                if(noteItems.isEmpty())item(key="notes-empty",span={GridItemSpan(maxLineSpan)}){
+                if(noteItems.isEmpty())item(key="notes-empty",contentType="empty-card",span={GridItemSpan(maxLineSpan)}){
                     Column(Modifier.fillMaxWidth().plicoCardSurface(PlicoSquircle(20.dp)).clickable{onCreate("note")}.padding(vertical=26.dp,horizontal=18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
                         PhIcon(R.drawable.ph_file_text,tint=MaterialTheme.colorScheme.onPrimaryContainer,modifier=Modifier.size(26.dp))
                         Text("No notes yet",fontFamily=PlicoDisplayFont,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onSurface)
@@ -1231,10 +1246,10 @@ private fun WorkspaceContent(
                     }
                 }else drawItems(noteItems)
             }else drawItems(displayItems)
-            if(items.isEmpty()&&(query.isNotBlank()||(page=="archive"||page=="bin")))item(span={GridItemSpan(maxLineSpan)}){
+            if(items.isEmpty()&&(query.isNotBlank()||(page=="archive"||page=="bin")))item(key="empty-state",contentType="empty-state",span={GridItemSpan(maxLineSpan)}){
                 Text(if(query.isNotBlank())"No matching items" else if(page=="bin")"Your bin is empty. Notes stay here for 15 days." else "Your archive is empty",Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if(!grouped&&page!="archive"&&page!="bin"&&query.isBlank())item(span={GridItemSpan(maxLineSpan)}){AddButton(page,onCreate,primary=false)}
+            if(!grouped&&page!="archive"&&page!="bin"&&query.isBlank())item(key="add-row",contentType="add-row",span={GridItemSpan(maxLineSpan)}){AddButton(page,onCreate,primary=false)}
         }
         val updateAvailable by com.plico.app.updates.AndroidUpdateManager.availableUpdate.collectAsState()
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1299,48 +1314,98 @@ private fun TodoStackRow(
     item:Item,focus:Boolean,onFocusHandled:()->Unit,onTitle:(String)->Unit,onCheck:(Boolean)->Unit,onNext:()->Unit,
     onOpen:(Item)->Unit,onPatch:(Item,JSONObject)->Unit,onReminder:(Item)->Unit,onMove:(Item)->Unit,onDelete:(Item)->Unit,onQuickDelete:()->Unit,
     canReorder:Boolean=false,
+    itemIndex:Int=0,
+    listSize:Int=1,
+    showDropBefore:Boolean=false,
+    showDropAfter:Boolean=false,
+    onDragTarget:(Int?)->Unit={},
     onMoveStep:(Int)->Unit={},
     modifier:Modifier=Modifier,
 ){
     val requester=remember{FocusRequester()}
     val density=LocalDensity.current
-    val stepPx=with(density){56.dp.toPx()}
+    val stepPx=with(density){66.dp.toPx()}
     var dragOffsetY by remember(item.id){mutableStateOf(0f)}
+    var isDragging by remember(item.id){mutableStateOf(false)}
     val feedback=LocalHapticFeedback.current
     LaunchedEffect(focus){if(focus){requester.requestFocus();onFocusHandled()}}
-    Row(modifier.fillMaxWidth().zIndex(if(dragOffsetY!=0f)1f else 0f).graphicsLayer{translationY=dragOffsetY}.plicoCardSurface(PlicoSquircle(16.dp))
-        .combinedClickable(onClick={},onLongClick={onReminder(item)}).padding(vertical=4.dp,horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
-        if(canReorder){
-            Box(
-                Modifier.size(28.dp,38.dp).pointerInput(item.id){
-                    detectVerticalDragGestures(
-                        onDragStart={ feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                        onDragEnd={
-                            val steps=kotlin.math.round(dragOffsetY/stepPx).toInt()
-                            dragOffsetY=0f
-                            if(steps!=0)onMoveStep(steps)
-                        },
-                        onDragCancel={ dragOffsetY=0f },
-                        onVerticalDrag={ change, dragAmount ->
-                            change.consume()
-                            dragOffsetY+=dragAmount
-                        },
-                    )
-                },
-                contentAlignment=Alignment.Center,
+    Box(modifier.fillMaxWidth().zIndex(if(isDragging)2f else 0f)){
+        if(showDropBefore){
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().offset(y=(-6).dp).zIndex(3f),
+                verticalAlignment=Alignment.CenterVertically,
             ){
-                PhIcon(R.drawable.ph_dots_six_vertical,"Drag to reorder todo",modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=.6f))
+                Box(Modifier.size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
             }
         }
-        PhosphorCheck(item.completed,onCheck)
-        BasicTextField(item.title,onTitle,Modifier.weight(1f).focusRequester(requester).padding(vertical=12.dp),singleLine=true,
-            textStyle=TextStyle(fontSize=16.sp,color=if(item.completed)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,textDecoration=if(item.completed)TextDecoration.LineThrough else null),
-            cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Next),keyboardActions=KeyboardActions(onNext={onNext()}),
-            decorationBox={inner->Box{if(item.title.isEmpty())Text("New todo",color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=16.sp);inner()}})
-        if(item.reminder!=null)MotionIconButton(onClick={onReminder(item)}){PhIcon(R.drawable.ph_bell_fill,"Reminder",modifier=Modifier.size(18.dp))}
-        if(item.favorite)PhIcon(R.drawable.ph_star_fill,"Favourite",modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.primary)
-        MotionIconButton(onClick=onQuickDelete){PhIcon(R.drawable.ph_trash,"Delete todo",modifier=Modifier.size(19.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)}
-        ItemOptions(item,onOpen,onPatch,onReminder,onMove,onDelete)
+        Row(
+            Modifier.fillMaxWidth()
+                .graphicsLayer{
+                    translationY=dragOffsetY
+                    scaleX=if(isDragging)1.015f else 1f
+                    scaleY=if(isDragging)1.015f else 1f
+                    alpha=if(isDragging)0.86f else 1f
+                }
+                .plicoCardSurface(PlicoSquircle(16.dp))
+                .then(if(isDragging)Modifier.border(1.5.dp,MaterialTheme.colorScheme.primary,PlicoSquircle(16.dp)) else Modifier)
+                .combinedClickable(onClick={},onLongClick={onReminder(item)})
+                .padding(vertical=4.dp,horizontal=6.dp),
+            verticalAlignment=Alignment.CenterVertically,
+        ){
+            if(canReorder){
+                Box(
+                    Modifier.size(28.dp,38.dp).pointerInput(item.id,itemIndex,listSize){
+                        detectVerticalDragGestures(
+                            onDragStart={
+                                isDragging=true
+                                onDragTarget(itemIndex)
+                                feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDragEnd={
+                                val steps=kotlin.math.round(dragOffsetY/stepPx).toInt()
+                                isDragging=false
+                                dragOffsetY=0f
+                                onDragTarget(null)
+                                if(steps!=0)onMoveStep(steps)
+                            },
+                            onDragCancel={
+                                isDragging=false
+                                dragOffsetY=0f
+                                onDragTarget(null)
+                            },
+                            onVerticalDrag={ change, dragAmount ->
+                                change.consume()
+                                dragOffsetY+=dragAmount
+                                val target=(itemIndex+kotlin.math.round(dragOffsetY/stepPx).toInt()).coerceIn(0,(listSize-1).coerceAtLeast(0))
+                                onDragTarget(target)
+                            },
+                        )
+                    },
+                    contentAlignment=Alignment.Center,
+                ){
+                    PhIcon(R.drawable.ph_dots_six_vertical,"Drag to reorder todo",modifier=Modifier.size(16.dp),tint=if(isDragging)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=.6f))
+                }
+            }
+            PhosphorCheck(item.completed,onCheck)
+            BasicTextField(item.title,onTitle,Modifier.weight(1f).focusRequester(requester).padding(vertical=12.dp),singleLine=true,
+                textStyle=TextStyle(fontSize=16.sp,color=if(item.completed)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,textDecoration=if(item.completed)TextDecoration.LineThrough else null),
+                cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Next),keyboardActions=KeyboardActions(onNext={onNext()}),
+                decorationBox={inner->Box{if(item.title.isEmpty())Text("New todo",color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=16.sp);inner()}})
+            if(item.reminder!=null)MotionIconButton(onClick={onReminder(item)}){PhIcon(R.drawable.ph_bell_fill,"Reminder",modifier=Modifier.size(18.dp))}
+            if(item.favorite)PhIcon(R.drawable.ph_star_fill,"Favourite",modifier=Modifier.size(16.dp),tint=MaterialTheme.colorScheme.primary)
+            MotionIconButton(onClick=onQuickDelete){PhIcon(R.drawable.ph_trash,"Delete todo",modifier=Modifier.size(19.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)}
+            ItemOptions(item,onOpen,onPatch,onReminder,onMove,onDelete)
+        }
+        if(showDropAfter){
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().offset(y=6.dp).zIndex(3f),
+                verticalAlignment=Alignment.CenterVertically,
+            ){
+                Box(Modifier.size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
+            }
+        }
     }
 }
 

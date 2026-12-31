@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { motion, LayoutGroup, MotionConfig } from "motion/react";
 import { FloatingPanel, type PopupAnchor } from "./FloatingPanel";
 import { NotePreview } from "./NotePreview";
@@ -123,7 +124,45 @@ function App() {
   const [showNav, setShowNav] = useState(() => localStorage.getItem("plico-rail") !== "compact");
   const [notesLayout, setNotesLayout] = useState<"grid" | "list">(() => (localStorage.getItem("plico-notes-layout") === "list" ? "list" : "grid"));
   const [sortBy, setSortBy] = useState<SortOption>(() => normalizeSort(localStorage.getItem("plico-notes-sort")));
-  const setLayoutMode = (next: "grid" | "list") => { setNotesLayout(next); localStorage.setItem("plico-notes-layout", next); };
+  const noteCardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const noteFlipRects = useRef<Map<string, DOMRect> | null>(null);
+  const [todoDropLine, setTodoDropLine] = useState<{ top: number; left: number; width: number } | null>(null);
+  const setLayoutMode = (next: "grid" | "list") => {
+    if (next !== notesLayout && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const snapshot = new Map<string, DOMRect>();
+      noteCardRefs.current.forEach((el, id) => {
+        if (!el.isConnected) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rect.bottom >= -120 && rect.top <= window.innerHeight + 120) {
+          snapshot.set(id, rect);
+        }
+      });
+      noteFlipRects.current = snapshot;
+    }
+    setNotesLayout(next);
+    localStorage.setItem("plico-notes-layout", next);
+  };
+  useLayoutEffect(() => {
+    const prev = noteFlipRects.current;
+    if (!prev || prev.size === 0) return;
+    noteFlipRects.current = null;
+    noteCardRefs.current.forEach((el, id) => {
+      const oldRect = prev.get(id);
+      if (!oldRect || !el.isConnected) return;
+      const newRect = el.getBoundingClientRect();
+      if (newRect.width <= 0 || newRect.height <= 0) return;
+      const dx = oldRect.left - newRect.left;
+      const dy = oldRect.top - newRect.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      el.animate(
+        [
+          { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.97)`, opacity: 0.9 },
+          { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+        ],
+        { duration: 380, easing: "cubic-bezier(0.22, 1.18, 0.36, 1)" },
+      );
+    });
+  }, [notesLayout]);
   const setSortMode = (next: SortOption) => { setSortBy(next); localStorage.setItem("plico-notes-sort", next); };
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("plico-theme");
@@ -534,7 +573,10 @@ function App() {
     downEvent.stopPropagation();
     const fromIdx = list.findIndex(t => t.id === itemId);
     if (fromIdx < 0) return;
+    const draggedEl = todoRowRefs.current.get(itemId);
+    draggedEl?.classList.add("todo-is-dragging");
     let targetIdx = fromIdx;
+    let lastDropKey = "";
     document.body.classList.add("is-dragging-block");
     const onMove = (ev: PointerEvent) => {
       const y = ev.clientY;
@@ -546,12 +588,30 @@ function App() {
         if (y < r.top + r.height / 2) { nextIdx = i; break; }
       }
       targetIdx = nextIdx;
+      if (nextIdx === fromIdx || nextIdx === fromIdx + 1) {
+        if (lastDropKey !== "") { lastDropKey = ""; setTodoDropLine(null); }
+        return;
+      }
+      const anchorEl = todoRowRefs.current.get(list[Math.min(nextIdx, list.length - 1)].id);
+      if (!anchorEl) {
+        if (lastDropKey !== "") { lastDropKey = ""; setTodoDropLine(null); }
+        return;
+      }
+      const rect = anchorEl.getBoundingClientRect();
+      const lineTop = nextIdx < list.length ? rect.top - 5 : rect.bottom + 3;
+      const key = `${nextIdx}:${Math.round(lineTop)}`;
+      if (key !== lastDropKey) {
+        lastDropKey = key;
+        setTodoDropLine({ top: lineTop, left: rect.left, width: rect.width });
+      }
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       document.body.classList.remove("is-dragging-block");
+      draggedEl?.classList.remove("todo-is-dragging");
+      setTodoDropLine(null);
       if (targetIdx === fromIdx || targetIdx === fromIdx + 1) return;
       const reordered = list.slice();
       const [moved] = reordered.splice(fromIdx, 1);
@@ -607,6 +667,7 @@ function App() {
       </motion.div>
     ) : (
       <motion.div
+        ref={el => { if (el) noteCardRefs.current.set(item.id, el); else noteCardRefs.current.delete(item.id); }}
         whileHover={{ y: -3 }}
         whileTap={{ scale: 0.97 }}
         transition={{ type: "spring", stiffness: 360, damping: 26 }}
@@ -897,6 +958,7 @@ function App() {
             </div>
           </section>
 
+          {todoDropLine && createPortal(<div className="block-drop-line" style={{ top: todoDropLine.top, left: todoDropLine.left, width: todoDropLine.width }} />, document.body)}
           {context && <ContextMenu x={context.x} y={context.y} actions={context.actions} close={() => setContext(null)} />}
 
           {menu && (

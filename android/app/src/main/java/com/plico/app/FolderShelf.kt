@@ -10,14 +10,19 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -199,27 +204,45 @@ fun FolderShelf(
                     settling == id -> Modifier.zIndex(1f).graphicsLayer { translationX = settleOffset.value }
                     else -> Modifier.animateItem(placementSpec = spring(dampingRatio = .78f, stiffness = Spring.StiffnessMediumLow))
                 }
-                Row(
-                    movement
-                        .width(if (onOptions != null) 164.dp else 146.dp).height(64.dp)
-                        .then(if (active) Modifier else Modifier.tactilePress(interactions))
-                        .then(if (active) Modifier.clip(shape).background(MaterialTheme.colorScheme.primaryContainer) else Modifier.plicoCardSurface(shape))
-                        .clickable(interactions, indication = null, role = Role.Button) { onOpen(folder) }
-                        .semantics {
-                            customActions = listOf(
-                                CustomAccessibilityAction("Move folder earlier") { moveAccessible(id, -1) },
-                                CustomAccessibilityAction("Move folder later") { moveAccessible(id, 1) },
-                            )
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (active) {
+                        Column(
+                            modifier = Modifier
+                                .offset(x = (-6).dp)
+                                .height(56.dp)
+                                .zIndex(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                            Box(Modifier.width(3.dp).weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
                         }
-                        .padding(start = 12.dp, end = if (onOptions != null) 4.dp else 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PhIcon(R.drawable.ph_folder, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(folder.displayTitle, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    if (onOptions != null) {
-                        MotionIconButton(onClick = { onOptions(folder) }, modifier = Modifier.size(30.dp)) {
-                            PhIcon(R.drawable.ph_dots_three, "Folder options", modifier = Modifier.size(18.dp))
+                    }
+                    Row(
+                        movement
+                            .width(if (onOptions != null) 164.dp else 146.dp).height(64.dp)
+                            .then(if (active) Modifier else Modifier.tactilePress(interactions))
+                            .then(
+                                if (active) Modifier.clip(shape).background(MaterialTheme.colorScheme.primaryContainer)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.primary, shape)
+                                else Modifier.plicoCardSurface(shape)
+                            )
+                            .clickable(interactions, indication = null, role = Role.Button) { onOpen(folder) }
+                            .semantics {
+                                customActions = listOf(
+                                    CustomAccessibilityAction("Move folder earlier") { moveAccessible(id, -1) },
+                                    CustomAccessibilityAction("Move folder later") { moveAccessible(id, 1) },
+                                )
+                            }
+                            .padding(start = 12.dp, end = if (onOptions != null) 4.dp else 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PhIcon(R.drawable.ph_folder, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(folder.displayTitle, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        if (onOptions != null) {
+                            MotionIconButton(onClick = { onOptions(folder) }, modifier = Modifier.size(30.dp)) {
+                                PhIcon(R.drawable.ph_dots_three, "Folder options", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }

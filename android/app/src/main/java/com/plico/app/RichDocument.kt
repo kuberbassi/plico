@@ -155,7 +155,10 @@ internal object WarmEditorPool {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.domStorageEnabled = false
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
             settings.setSupportMultipleWindows(false)
+            overScrollMode = android.view.View.OVER_SCROLL_NEVER
             webViewClient = EditorClient(app)
             addJavascriptInterface(br, "PlicoNative")
             setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFF5F7FC.toInt())
@@ -192,6 +195,7 @@ internal object WarmEditorPool {
         activeOwnerToken = token
         br.callbacks = callbacks
         (web.parent as? android.view.ViewGroup)?.removeView(web)
+        web.onResume()
         web.setBackgroundColor(if (isDark) 0xFF18181B.toInt() else 0xFFF5F7FC.toInt())
         ctrl.view = web
         if (preloadedDocId == docId && ctrl.desired == markdown && ctrl.dark == isDark) {
@@ -212,6 +216,15 @@ internal object WarmEditorPool {
         controller?.active = false
         bridge?.callbacks = null
         (web.parent as? android.view.ViewGroup)?.removeView(web)
+        web.onPause()
+    }
+
+    fun trimMemory(hasActiveNote: Boolean) {
+        val web = webView ?: return
+        if (!hasActiveNote) {
+            web.clearCache(false)
+            web.onPause()
+        }
     }
 
     fun destroy() {

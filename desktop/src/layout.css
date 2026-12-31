@@ -349,6 +349,7 @@ kbd {
 .progress-track > div { height: 100%; background: var(--task); border-radius: 999px; }
 
 .todo-row { min-height: 54px; padding: 6px 10px 6px 14px; gap: 8px; content-visibility: auto; contain-intrinsic-size: auto 54px; }
+.todo-row.todo-is-dragging { opacity: 0.45; border-style: dashed; border-color: var(--accent); box-shadow: 0 12px 26px -10px color-mix(in srgb, var(--accent) 40%, transparent); transition: opacity 120ms ease; }
 .todo-row:hover, .todo-row:focus-within { border-color: color-mix(in srgb, var(--accent-text) 38%, var(--line)); }
 .todo-checkbox { width: 20px; height: 20px; flex: 0 0 auto; }
 .todo-row .todo-checkbox:checked { background: var(--task); }
