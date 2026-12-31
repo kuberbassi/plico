@@ -72,9 +72,59 @@ export function SettingsDialog({
 }) {
   const [key, setKey] = useState("");
   const [backupNotice, setBackupNotice] = useState("");
+  const [driveNotice, setDriveNotice] = useState("");
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveLatest, setDriveLatest] = useState<{ fileId: string; name: string; size: number; modifiedTime: string } | null>(null);
   const [driveHint, setDriveHint] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const backupInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!settings?.driveConnected) {
+      setDriveLatest(null);
+      return;
+    }
+    let active = true;
+    core<{ fileId: string; name: string; size: number; modifiedTime: string } | null>("drive_latest")
+      .then((res) => { if (active) setDriveLatest(res); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [settings?.driveConnected, settings?.lastSync]);
+
+  const downloadDriveLatest = async () => {
+    setDriveBusy(true);
+    setDriveNotice("");
+    try {
+      const res = await core<{ name: string; data: string }>("drive_download", { fileId: driveLatest?.fileId ?? "" });
+      const blob = new Blob([res.data], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.name || "plico-cloud-snapshot.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      setDriveNotice("Downloaded latest cloud snapshot.");
+    } catch (error) {
+      report(error);
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const restoreDriveLatest = async () => {
+    if (!window.confirm("Merge the latest Google Drive snapshot into your local workspace?")) return;
+    setDriveBusy(true);
+    setDriveNotice("");
+    try {
+      const res = await core<{ mergedItems: number }>("drive_restore", { fileId: driveLatest?.fileId ?? "" });
+      await refresh();
+      setDriveNotice(`Restored and merged ${res.mergedItems} items from Drive.`);
+    } catch (error) {
+      report(error);
+    } finally {
+      setDriveBusy(false);
+    }
+  };
 
   const [startup, setStartup] = useState(false);
   const [startupReady, setStartupReady] = useState(false);
@@ -207,14 +257,36 @@ export function SettingsDialog({
             </div>
           </div>
           {settings?.driveConnected ? (
-            <div className="setting-actions">
-              <button className="text-button" onClick={() => core("drive_disconnect").then(refresh).catch(report)}>
-                Disconnect
-              </button>
-              <button className="tonal" onClick={sync} disabled={syncing}>
-                {syncing ? "Syncing..." : "Sync now"}
-              </button>
-            </div>
+            <>
+              <div className="setting-actions">
+                <button className="text-button" onClick={() => core("drive_disconnect").then(refresh).catch(report)}>
+                  Disconnect
+                </button>
+                <button className="tonal" onClick={sync} disabled={syncing || driveBusy}>
+                  {syncing ? "Syncing..." : "Sync now"}
+                </button>
+              </div>
+              {driveLatest && (
+                <div className="backup-retention" style={{ marginTop: 12 }}>
+                  <div className="backup-retention-head">
+                    <strong>Latest cloud snapshot</strong>
+                    <span>
+                      {driveLatest.modifiedTime ? new Date(driveLatest.modifiedTime).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : driveLatest.name}
+                      {driveLatest.size > 0 ? ` · ${formatBytes(driveLatest.size)}` : ""}
+                    </span>
+                  </div>
+                  <div className="backup-actions">
+                    <button type="button" className="tonal" disabled={driveBusy || syncing} onClick={() => void downloadDriveLatest()}>
+                      <DownloadSimple size={15} />Download
+                    </button>
+                    <button type="button" className="primary" disabled={driveBusy || syncing} onClick={() => void restoreDriveLatest()}>
+                      <UploadSimple size={15} />Restore
+                    </button>
+                  </div>
+                </div>
+              )}
+              {driveNotice && <p className="setting-hint">{driveNotice}</p>}
+            </>
           ) : (
             <button className="tonal connect-drive" disabled={!settings?.driveOAuthConfigured} onClick={connect}>
               Connect Google Drive <ArrowSquareOut size={16} />

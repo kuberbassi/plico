@@ -1264,6 +1264,9 @@ impl Store {
                 Ok(json!(true))
             }
             "sync" => online::sync(self),
+            "drive_latest" => online::latest_snapshot(self),
+            "drive_download" => online::download_snapshot(self, args),
+            "drive_restore" => online::restore_snapshot(self, args),
             _ => Err("Unknown operation".into()),
         }
     }
@@ -1274,7 +1277,17 @@ pub fn dispatch(root: &Path, request: &str) -> String {
         let request: Value = serde_json::from_str(request)?;
         let _guard = if matches!(
             request["op"].as_str(),
-            Some("gemini" | "gemini_review" | "link_preview" | "sync" | "drive_connect" | "drive_exchange")
+            Some(
+                "gemini"
+                    | "gemini_review"
+                    | "link_preview"
+                    | "sync"
+                    | "drive_connect"
+                    | "drive_exchange"
+                    | "drive_latest"
+                    | "drive_download"
+                    | "drive_restore"
+            )
         ) {
             None
         } else {

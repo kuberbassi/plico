@@ -740,6 +740,129 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     sync_with_endpoints(store, DRIVE, UPLOAD, &token, &http)
 }
 
+fn find_latest_drive_file(drive_base: &str, token: &str, http: &Client) -> Result<Option<Value>> {
+    let mut page = String::new();
+    let mut pages_fetched = 0usize;
+    let mut latest: Option<(String, Value)> = None;
+    loop {
+        if pages_fetched >= MAX_LIST_PAGES {
+            return Err("Google Drive file list exceeded maximum pagination limit.".into());
+        }
+        pages_fetched += 1;
+        let mut request = http.get(drive_base).bearer_auth(token).query(&[
+            ("spaces", "appDataFolder"),
+            ("q", "trashed = false and name contains 'plico-'"),
+            ("fields", "nextPageToken,files(id,name,size,modifiedTime)"),
+            ("pageSize", "100"),
+        ]);
+        if !page.is_empty() {
+            request = request.query(&[("pageToken", &page)]);
+        }
+        let resp = request.send()?;
+        check_drive_status(&resp, "listing cloud snapshots")?;
+        let response: Value = resp.json()?;
+        if let Some(files) = response["files"].as_array() {
+            for file in files {
+                let raw_id = match file["id"].as_str() {
+                    Some(id) => id,
+                    None => continue,
+                };
+                if validate_drive_file_id(raw_id).is_err() {
+                    continue;
+                }
+                let name = file["name"].as_str().unwrap_or("");
+                if !name.starts_with("plico-") || !name.ends_with(".json") {
+                    continue;
+                }
+                let mod_time = file["modifiedTime"].as_str().unwrap_or("").to_owned();
+                let replace = latest
+                    .as_ref()
+                    .map(|(best, _)| mod_time > *best)
+                    .unwrap_or(true);
+                if replace {
+                    latest = Some((mod_time, file.clone()));
+                }
+            }
+        }
+        page = response["nextPageToken"].as_str().unwrap_or("").to_owned();
+        if page.is_empty() {
+            break;
+        }
+    }
+    Ok(latest.map(|(_, f)| {
+        json!({
+            "fileId": f["id"].as_str().unwrap_or(""),
+            "name": f["name"].as_str().unwrap_or(""),
+            "size": f["size"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
+            "modifiedTime": f["modifiedTime"].as_str().unwrap_or(""),
+        })
+    }))
+}
+
+pub fn latest_snapshot(store: &mut Store) -> Result<Value> {
+    let http = client()?;
+    let token = access_token(store, &http)?;
+    Ok(find_latest_drive_file(DRIVE, &token, &http)?.unwrap_or(Value::Null))
+}
+
+fn fetch_drive_snapshot_bytes(
+    store: &mut Store,
+    file_id: Option<&str>,
+) -> Result<(Value, Vec<u8>)> {
+    let http = client()?;
+    let token = access_token(store, &http)?;
+    let meta = match file_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            validate_drive_file_id(id)?;
+            json!({ "fileId": id, "name": format!("plico-cloud.json"), "modifiedTime": "" })
+        }
+        None => find_latest_drive_file(DRIVE, &token, &http)?
+            .ok_or("No cloud snapshot found in Google Drive yet.")?,
+    };
+    let id = require(&meta, "fileId")?;
+    validate_drive_file_id(&id)?;
+    let dl_resp = http
+        .get(format!("{DRIVE}/{id}"))
+        .bearer_auth(&token)
+        .query(&[("alt", "media")])
+        .send()?;
+    check_drive_status(&dl_resp, "downloading cloud snapshot")?;
+    let bytes = dl_resp.bytes()?;
+    if bytes.len() > MAX_SYNC_BYTES {
+        return Err("Remote sync file exceeds 25 MB limit".into());
+    }
+    Ok((meta, bytes.to_vec()))
+}
+
+pub fn download_snapshot(store: &mut Store, args: &Value) -> Result<Value> {
+    let (meta, bytes) = fetch_drive_snapshot_bytes(store, args["fileId"].as_str())?;
+    let text = String::from_utf8(bytes).map_err(|_| "Cloud snapshot is not valid UTF-8 JSON")?;
+    Ok(json!({
+        "fileId": meta["fileId"],
+        "name": meta["name"],
+        "modifiedTime": meta["modifiedTime"],
+        "data": text,
+    }))
+}
+
+pub fn restore_snapshot(store: &mut Store, args: &Value) -> Result<Value> {
+    let _sync = SYNC.lock().map_err(|_| "Sync lock failed")?;
+    let (meta, bytes) = fetch_drive_snapshot_bytes(store, args["fileId"].as_str())?;
+    let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+    let count = snapshot.items.len();
+    let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
+    store.merge(snapshot)?;
+    let synced_at = now();
+    store.set_setting("last_sync", &synced_at.to_string())?;
+    Ok(json!({
+        "ok": true,
+        "mergedItems": count,
+        "name": meta["name"],
+        "modifiedTime": meta["modifiedTime"],
+        "syncedAt": synced_at,
+    }))
+}
+
 fn hex_sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);

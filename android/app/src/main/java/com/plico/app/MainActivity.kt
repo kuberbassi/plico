@@ -644,20 +644,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                 Branch(null,0,emptySet())
             }
             val drawerUpdate by com.plico.app.updates.AndroidUpdateManager.availableUpdate.collectAsState()
-            var dismissedUpdateVer by remember { mutableStateOf<String?>(null) }
             val lastSyncText = remember(settings) { formatLastSyncLabel(settings.optString("lastSync", "")) }
-            if (drawerUpdate != null && dismissedUpdateVer != drawerUpdate!!.version && dialog != "settings") {
-                AlertDialog(
-                    onDismissRequest = { dismissedUpdateVer = drawerUpdate!!.version },
-                    title = { Text("Plico v${drawerUpdate!!.version} available", fontFamily = PlicoDisplayFont, fontWeight = FontWeight.Bold) },
-                    text = {
-                        val firstLine = drawerUpdate!!.notes.lineSequence().map { it.trim().removePrefix("- ").removePrefix("* ") }.firstOrNull { it.isNotBlank() && !it.startsWith("#") }
-                        Text(firstLine ?: "A newer version of Plico is ready to install.", style = MaterialTheme.typography.bodyMedium)
-                    },
-                    dismissButton = { TextButton(onClick = { dismissedUpdateVer = drawerUpdate!!.version }) { Text("Later") } },
-                    confirmButton = { Button(onClick = { dismissedUpdateVer = drawerUpdate!!.version; dialog = "settings" }, shape = RoundedCornerShape(50)) { Text("Update") } },
-                )
-            }
             DrawerEntry(
                 "Settings",R.drawable.ph_gear,false,{dialog="settings";drawerOpen=false},Modifier.padding(horizontal=12.dp),
                 trailing=if(drawerUpdate!=null){{Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).padding(horizontal=7.dp,vertical=2.dp)){Text("v${drawerUpdate!!.version}",style=MaterialTheme.typography.labelSmall,color=Color.White)}}}else null,
@@ -668,6 +655,20 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
             }
             }
         }
+    }
+    val coldStartUpdate by com.plico.app.updates.AndroidUpdateManager.availableUpdate.collectAsState()
+    var dismissedUpdateVer by remember { mutableStateOf<String?>(null) }
+    if (coldStartUpdate != null && dismissedUpdateVer != coldStartUpdate!!.version && dialog != "settings") {
+        AlertDialog(
+            onDismissRequest = { dismissedUpdateVer = coldStartUpdate!!.version },
+            title = { Text("Plico v${coldStartUpdate!!.version} available", fontFamily = PlicoDisplayFont, fontWeight = FontWeight.Bold) },
+            text = {
+                val firstLine = coldStartUpdate!!.notes.lineSequence().map { it.trim().removePrefix("- ").removePrefix("* ") }.firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+                Text(firstLine ?: "A newer version of Plico is ready to install.", style = MaterialTheme.typography.bodyMedium)
+            },
+            dismissButton = { TextButton(onClick = { dismissedUpdateVer = coldStartUpdate!!.version }) { Text("Later") } },
+            confirmButton = { Button(onClick = { dismissedUpdateVer = coldStartUpdate!!.version; dialog = "settings" }, shape = RoundedCornerShape(50)) { Text("Update") } },
+        )
     }
     folderMenu?.let { target ->
         FolderActionsSheet(
@@ -1874,10 +1875,34 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
     val model=settings.optString("geminiModel","gemini-3.1-flash-lite")
     var testNotice by remember{mutableStateOf<String?>(null)}
     var backupNotice by remember{mutableStateOf<String?>(null)}
+    var driveNotice by remember{mutableStateOf<String?>(null)}
+    var driveBusy by remember{mutableStateOf(false)}
+    var driveLatest by remember{mutableStateOf<JSONObject?>(null)}
+    var pendingDriveDownload by remember{mutableStateOf(false)}
     var driveReconnectHint by remember{mutableStateOf(false)}
     var backupBusy by remember{mutableStateOf(false)}
+    LaunchedEffect(connected, settings.optString("lastSync", "")){
+        if(!connected){ driveLatest = null; return@LaunchedEffect }
+        runCatching { withContext(io){ Core.call(context, "drive_latest") as? JSONObject } }
+            .onSuccess { res -> driveLatest = if(res != null && res.optString("fileId").isNotBlank()) res else null }
+    }
     val exportBackup=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")){uri->
+        val isDriveJson = pendingDriveDownload
+        pendingDriveDownload = false
         if(uri!=null)scope.launch{
+            if(isDriveJson){
+                driveBusy=true;driveNotice=null
+                try{
+                    val res=withContext(io){
+                        val data=Core.call(context,"drive_download",obj("fileId" to (driveLatest?.optString("fileId")?:""))) as JSONObject
+                        val bytes=data.getString("data").toByteArray(Charsets.UTF_8)
+                        context.contentResolver.openOutputStream(uri)?.use{it.write(bytes)}
+                        data
+                    }
+                    driveNotice="Downloaded ${res.optString("name","cloud snapshot")}."
+                }catch(e:Exception){onError(e)}finally{driveBusy=false}
+                return@launch
+            }
             backupBusy=true;driveReconnectHint=false
             try{
                 val res=withContext(io){
@@ -1944,8 +1969,30 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
                         Text("Connected",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
                         OutlinedButton(onClick=onDisconnect,shape=RoundedCornerShape(50)){Text("Disconnect")}
-                        Button(onClick=onSync,enabled=!syncing,shape=RoundedCornerShape(50)){Text(if(syncing)"Syncing..." else "Sync")}
+                        Button(onClick=onSync,enabled=!syncing&&!driveBusy,shape=RoundedCornerShape(50)){Text(if(syncing)"Syncing..." else "Sync")}
                     }
+                    driveLatest?.let { snap ->
+                        Column(Modifier.fillMaxWidth().padding(top=6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            Text("Latest cloud snapshot · ${snap.optString("modifiedTime").take(19).replace("T"," ")}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                OutlinedButton(enabled=!driveBusy&&!syncing,onClick={
+                                    pendingDriveDownload=true
+                                    exportBackup.launch(snap.optString("name","plico-cloud.json"))
+                                },shape=RoundedCornerShape(50),modifier=Modifier.weight(1f)){Text("Download")}
+                                FilledTonalButton(enabled=!driveBusy&&!syncing,onClick={
+                                    scope.launch{
+                                        driveBusy=true;driveNotice=null
+                                        try{
+                                            val res=withContext(io){Core.call(context,"drive_restore",obj("fileId" to snap.optString("fileId"))) as JSONObject}
+                                            driveNotice="Restored and merged ${res.optInt("mergedItems")} items from Drive."
+                                            onRefresh()
+                                        }catch(e:Exception){onError(e)}finally{driveBusy=false}
+                                    }
+                                },shape=RoundedCornerShape(50),modifier=Modifier.weight(1f)){Text("Restore")}
+                            }
+                        }
+                    }
+                    driveNotice?.let{Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                 } else {
                     Button(onClick=onConnect,enabled=!connectingDrive,shape=RoundedCornerShape(50),modifier=Modifier.fillMaxWidth()){
                         if(connectingDrive){
