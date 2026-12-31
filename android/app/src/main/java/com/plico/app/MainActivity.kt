@@ -642,13 +642,27 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                 Branch(null,0,emptySet())
             }
             val drawerUpdate by com.plico.app.updates.AndroidUpdateManager.availableUpdate.collectAsState()
+            var dismissedUpdateVer by remember { mutableStateOf<String?>(null) }
+            val lastSyncText = remember(settings) { formatLastSyncLabel(settings.optString("lastSync", "")) }
+            if (drawerUpdate != null && dismissedUpdateVer != drawerUpdate!!.version && dialog != "settings") {
+                AlertDialog(
+                    onDismissRequest = { dismissedUpdateVer = drawerUpdate!!.version },
+                    title = { Text("Plico v${drawerUpdate!!.version} available", fontFamily = PlicoDisplayFont, fontWeight = FontWeight.Bold) },
+                    text = {
+                        val firstLine = drawerUpdate!!.notes.lineSequence().map { it.trim().removePrefix("- ").removePrefix("* ") }.firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+                        Text(firstLine ?: "A newer version of Plico is ready to install.", style = MaterialTheme.typography.bodyMedium)
+                    },
+                    dismissButton = { TextButton(onClick = { dismissedUpdateVer = drawerUpdate!!.version }) { Text("Later") } },
+                    confirmButton = { Button(onClick = { dismissedUpdateVer = drawerUpdate!!.version; dialog = "settings" }, shape = RoundedCornerShape(50)) { Text("Update") } },
+                )
+            }
             DrawerEntry(
                 "Settings",R.drawable.ph_gear,false,{dialog="settings";drawerOpen=false},Modifier.padding(horizontal=12.dp),
                 trailing=if(drawerUpdate!=null){{Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).padding(horizontal=7.dp,vertical=2.dp)){Text("v${drawerUpdate!!.version}",style=MaterialTheme.typography.labelSmall,color=Color.White)}}}else null,
             )
             Row(Modifier.padding(24.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary,RoundedCornerShape(3.dp)))
-                Text(if(connected)"Google Drive connected" else "Stored on this device",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if(connected) (if(syncing) "Syncing..." else lastSyncText) else "Stored on this device",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             }
         }
@@ -1508,6 +1522,19 @@ private fun formatMarkdownDoc(title:String,body:String):String {
 }
 private fun safeMdFilename(title:String):String =
     title.trim().ifBlank{"Untitled"}.replace(Regex("[\\\\/:*?\"<>|]+"),"-").take(80)
+private fun formatLastSyncLabel(raw: String): String {
+    val ms = raw.trim().toLongOrNull() ?: return "Not synced yet"
+    if (ms <= 0L) return "Not synced yet"
+    val diffSec = ((System.currentTimeMillis() - ms) / 1000L).coerceAtLeast(0L)
+    val abs = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(Date(ms))
+    return when {
+        diffSec < 60L -> "Last synced just now · $abs"
+        diffSec < 3600L -> "Last synced ${diffSec / 60L}m ago · $abs"
+        diffSec < 86400L -> "Last synced ${diffSec / 3600L}h ago · $abs"
+        else -> "Last synced $abs"
+    }
+}
+
 private fun formatBytes(bytes:Long):String = when {
     bytes<1024->"$bytes B"
     bytes<1024*1024->String.format(java.util.Locale.US,"%.1f KB",bytes/1024.0)
@@ -1903,7 +1930,7 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
                     }
                 }
             }
-            SettingsSection(R.drawable.ph_globe,MaterialTheme.colorScheme.onPrimaryContainer,MaterialTheme.colorScheme.primaryContainer,"Google Drive","Sync your workspace across Windows and Android."){
+            SettingsSection(R.drawable.ph_globe,MaterialTheme.colorScheme.onPrimaryContainer,MaterialTheme.colorScheme.primaryContainer,"Google Drive",if(connected) formatLastSyncLabel(settings.optString("lastSync","")) else "Sync your workspace across Windows and Android."){
                 if(connected){
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
                         Text("Connected",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
@@ -1955,6 +1982,23 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
             }
             SettingsSection(R.drawable.ph_text_align_left,MaterialTheme.colorScheme.onPrimaryContainer,MaterialTheme.colorScheme.primaryContainer,"Text reformatter","Optional. Notes are sent only when you ask."){
                 TextField(key,{key=it},label={Text(if(settings.optBoolean("geminiConfigured"))"API key saved" else "Gemini API key")},singleLine=true,visualTransformation=PasswordVisualTransformation(),shape=PlicoSquircle(14.dp),colors=TextFieldDefaults.colors(focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent),modifier=Modifier.fillMaxWidth())
+                val modelOptions = listOf(
+                    "gemini-3.1-flash-lite" to "3.1 Flash-Lite",
+                    "gemini-2.5-flash" to "2.5 Flash",
+                    "gemini-2.5-pro" to "2.5 Pro",
+                )
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    modelOptions.forEach{(id,label)->
+                        val active = model == id
+                        Box(Modifier.weight(1f).clip(RoundedCornerShape(50))
+                            .background(if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                            .border(1.dp,if(active)Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha=.4f),RoundedCornerShape(50))
+                            .clickable{onGemini(null,id)}.padding(vertical=7.dp),
+                            contentAlignment=Alignment.Center){
+                            Text(label,style=MaterialTheme.typography.labelSmall,color=if(active)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://aistudio.google.com/apikey")))}){Text("Get API key")}
                     Spacer(Modifier.weight(1f))
@@ -1964,6 +2008,27 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
                 }
             }
             SettingsSection(R.drawable.ph_shield_check,MaterialTheme.colorScheme.onSecondaryContainer,MaterialTheme.colorScheme.secondaryContainer,"Backup & storage","Compressed local backups. API keys and tokens are excluded."){
+                val retentionDays = settings.optInt("binRetentionDays", 15)
+                Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    Text("Keep deleted notes in bin · $retentionDays days",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        listOf(15,30,60,90).forEach{days->
+                            val active = retentionDays == days
+                            Box(Modifier.weight(1f).clip(RoundedCornerShape(50))
+                                .background(if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                                .border(1.dp,if(active)Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha=.4f),RoundedCornerShape(50))
+                                .clickable{
+                                    scope.launch{
+                                        try{ withContext(io){Core.call(context,"bin_config",obj("days" to days))}; onRefresh() }
+                                        catch(e:Exception){ onError(e) }
+                                    }
+                                }.padding(vertical=7.dp),
+                                contentAlignment=Alignment.Center){
+                                Text("${days}d",style=MaterialTheme.typography.labelSmall,color=if(active)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     FilledTonalButton(enabled=!backupBusy,onClick={exportBackup.launch("plico-backup-${java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US).format(Date())}.plico.gz")},shape=RoundedCornerShape(50),modifier=Modifier.weight(1f)){
                         PhIcon(R.drawable.ph_download_simple,modifier=Modifier.size(16.dp));Spacer(Modifier.width(6.dp));Text("Export")

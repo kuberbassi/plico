@@ -19,6 +19,7 @@ mod online;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) static WRITES: Mutex<()> = Mutex::new(());
+#[cfg(test)]
 const BIN_RETENTION_MS: i64 = 15 * 24 * 60 * 60 * 1000;
 const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_BACKUP_BYTES: usize = 25 * 1024 * 1024;
@@ -528,14 +529,30 @@ impl Store {
         self.put(&item)
     }
 
+    pub(crate) fn bin_retention_days(&self) -> Result<i64> {
+        let parsed = self
+            .setting("bin_retention_days")?
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(15);
+        Ok(match parsed {
+            15 | 30 | 60 | 90 => parsed,
+            _ => 15,
+        })
+    }
+
+    pub(crate) fn bin_retention_ms(&self) -> Result<i64> {
+        Ok(self.bin_retention_days()? * 24 * 60 * 60 * 1000)
+    }
+
     pub(crate) fn purge_bin(&mut self, timestamp: i64) -> Result<bool> {
+        let retention_ms = self.bin_retention_ms()?;
         let mut purged = false;
-        for item in self.scheduled_items(TRASHED_NOTE, "trashedAt", timestamp - BIN_RETENTION_MS)? {
+        for item in self.scheduled_items(TRASHED_NOTE, "trashedAt", timestamp - retention_ms)? {
             if item.kind != "note"
                 || item.deleted
                 || !item
                     .trashed_at
-                    .is_some_and(|at| at <= timestamp - BIN_RETENTION_MS)
+                    .is_some_and(|at| at <= timestamp - retention_ms)
             {
                 continue;
             }
@@ -1159,9 +1176,10 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
+        let retention_ms = self.bin_retention_ms()?;
         let next = reminder
             .into_iter()
-            .chain(trash.map(|at| at.saturating_add(BIN_RETENTION_MS)))
+            .chain(trash.map(|at| at.saturating_add(retention_ms)))
             .min();
         Ok(json!({"due":due,"purged":purged,"nextWakeAt":next}))
     }
@@ -1207,7 +1225,17 @@ impl Store {
                 "driveOAuthConfigured": self.setting("drive_client_id")?.is_some_and(|x| !x.is_empty()),
                 "driveConnected": self.setting("drive_refresh")?.is_some_and(|x| !x.is_empty()) || self.setting("drive_access")?.is_some_and(|x| !x.is_empty()),
                 "lastSync": self.setting("last_sync")?,
+                "binRetentionDays": self.bin_retention_days()?,
             })),
+            "bin_config" => {
+                let days = args["days"].as_i64().unwrap_or(15);
+                let safe = match days {
+                    15 | 30 | 60 | 90 => days,
+                    _ => return Err("Bin retention must be 15, 30, 60, or 90 days".into()),
+                };
+                self.set_setting("bin_retention_days", &safe.to_string())?;
+                Ok(json!({ "binRetentionDays": safe }))
+            }
             "gemini_config" => {
                 let mut touched = false;
                 if let Some(key) = args["key"].as_str() {

@@ -188,7 +188,7 @@
 .settings-section {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: 16px 18px;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -214,13 +214,24 @@
 .theme-segmented button { min-height: 36px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--secondary); gap: 6px; }
 .theme-segmented button:hover { color: var(--ink); }
 .theme-segmented button[aria-pressed="true"] { background: var(--popover); color: var(--ink); box-shadow: 0 1px 3px #00000024; }
+.bin-segmented { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 999px; background: var(--raised); width: 100%; }
+.bin-segmented button { min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--secondary); justify-content: center; }
+.bin-segmented button:hover { color: var(--ink); }
+.bin-segmented button[aria-pressed="true"] { background: var(--popover); color: var(--ink); box-shadow: 0 1px 3px #00000024; }
+.backup-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+.backup-actions .tonal { flex: 0 0 auto; }
+.backup-check-btn { margin-left: auto; }
+.backup-retention { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.backup-retention-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.backup-retention-head strong { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.backup-retention-head span { font-size: 11.5px; color: var(--muted); }
 
 .toggle-switch { width: 42px; height: 24px; flex: 0 0 auto; justify-content: flex-start; background: var(--raised); border: 1px solid var(--line); padding: 3px; border-radius: 14px; transition: background-color 0.2s; }
 .toggle-switch span { width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: translate 0.22s cubic-bezier(0.2, 0.85, 0.3, 1.2); }
 .toggle-switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
 .toggle-switch[aria-checked="true"] span { translate: 18px 0; background: var(--accent-ink); }
 
-.update-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--accent); margin-left: auto; flex-shrink: 0; }
+.nav-row .update-dot, .update-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 999px; background: var(--accent); margin-left: auto; }
 .update-notes { font-size: 12px; line-height: 1.5; color: var(--secondary); margin: 8px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--raised); }
 .update-error { color: var(--danger) !important; }
 .update-progress { height: 6px; border-radius: 999px; background: var(--raised); overflow: hidden; margin-top: 10px; }
@@ -244,4 +255,84 @@
   .modal-buttons { flex-direction: column-reverse; align-items: stretch; }
   .modal-buttons button { width: 100%; }
   .setting-actions { justify-content: flex-start; }
+}
+
+.update-popup {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(390px, calc(100vw - 32px));
+  padding: 12px 14px 12px 16px;
+  border-radius: 16px;
+  background: var(--popover);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+:root[data-theme="dark"] .update-popup {
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .update-popup {
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.25);
+  }
+}
+.update-popup-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.update-popup-copy strong {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.update-popup-copy span {
+  font-size: 12px;
+  color: var(--secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.update-popup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.settings-select-wrap {
+  position: relative;
+  display: block;
+  margin-top: 6px;
+}
+.settings-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 38px;
+  padding: 0 38px 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.settings-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.settings-select-caret {
+  position: absolute;
+  right: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
 }

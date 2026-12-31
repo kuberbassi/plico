@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowSquareOut,
+  CaretDown,
   Cloud,
   DownloadSimple,
   EnvelopeSimple,
@@ -17,6 +18,32 @@ import {
 } from "@phosphor-icons/react";
 import { DesktopUpdateCard } from "./DesktopUpdateCard";
 import type { SettingsData, ThemeMode } from "./types";
+
+const GEMINI_MODELS = [
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite (Fastest)" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Balanced)" },
+  { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite" },
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Best quality)" },
+];
+
+const BIN_RETENTION_OPTIONS = [15, 30, 60, 90];
+
+export function formatLastSync(raw: string | null | undefined): string {
+  if (!raw) return "Not synced yet";
+  const ms = Number(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return "Not synced yet";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const absolute = new Date(ms).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  if (diffSec < 60) return `Last synced just now · ${absolute}`;
+  if (diffSec < 3600) return `Last synced ${Math.floor(diffSec / 60)}m ago · ${absolute}`;
+  if (diffSec < 86400) return `Last synced ${Math.floor(diffSec / 3600)}h ago · ${absolute}`;
+  return `Last synced ${absolute}`;
+}
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -172,7 +199,11 @@ export function SettingsDialog({
             <span className="settings-icon"><Cloud size={21} /></span>
             <div>
               <h3>Google Drive</h3>
-              <p>{settings?.driveConnected ? "Workspace sync connected" : "Sync notes and todos across your devices"}</p>
+              <p>
+                {settings?.driveConnected
+                  ? formatLastSync(settings.lastSync)
+                  : "Sync notes and todos across your devices"}
+              </p>
             </div>
           </div>
           {settings?.driveConnected ? (
@@ -212,6 +243,21 @@ export function SettingsDialog({
               onChange={(event) => setKey(event.target.value)}
             />
           </label>
+          <label style={{ marginTop: 10 }}>
+            Model
+            <div className="settings-select-wrap">
+              <select
+                className="settings-select"
+                value={settings?.geminiModel || "gemini-3.1-flash-lite"}
+                onChange={(event) => core("gemini_config", { model: event.target.value }).then(refresh).catch(report)}
+              >
+                {GEMINI_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+              <CaretDown size={15} className="settings-select-caret" aria-hidden="true" />
+            </div>
+          </label>
           <div className="setting-actions">
             <button
               type="button"
@@ -243,14 +289,14 @@ export function SettingsDialog({
               <p>Compressed local backups. API keys and tokens are excluded.</p>
             </div>
           </div>
-          <div className="setting-actions">
+          <div className="backup-actions">
             <button type="button" className="tonal" disabled={backupBusy} onClick={exportBackup}>
               <DownloadSimple size={16} />Export
             </button>
             <button type="button" className="tonal" disabled={backupBusy} onClick={() => backupInput.current?.click()}>
               <UploadSimple size={16} />Import
             </button>
-            <button type="button" className="text-button" disabled={backupBusy} onClick={checkDatabase}>
+            <button type="button" className="text-button backup-check-btn" disabled={backupBusy} onClick={checkDatabase}>
               Check data
             </button>
           </div>
@@ -265,6 +311,24 @@ export function SettingsDialog({
               event.target.value = "";
             }}
           />
+          <div className="backup-retention">
+            <div className="backup-retention-head">
+              <strong>Keep deleted notes in bin</strong>
+              <span>Auto-removes after {settings?.binRetentionDays ?? 15} days</span>
+            </div>
+            <div className="bin-segmented">
+              {BIN_RETENTION_OPTIONS.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  aria-pressed={(settings?.binRetentionDays ?? 15) === days}
+                  onClick={() => core("bin_config", { days }).then(refresh).catch(report)}
+                >
+                  {days}d
+                </button>
+              ))}
+            </div>
+          </div>
           {backupNotice && <p className="setting-hint">{backupNotice}</p>}
           {driveHint && !settings?.driveConnected && (
             <button

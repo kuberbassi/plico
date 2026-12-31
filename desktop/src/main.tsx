@@ -117,6 +117,7 @@ function App() {
   const [results, setResults] = useState<Item[]>([]);
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [updateReady, setUpdateReady] = useState(false);
+  const [updatePrompt, setUpdatePrompt] = useState<{ version: string; notes: string } | null>(null);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [context, setContext] = useState<{ x: number; y: number; actions: ContextAction[] } | null>(null);
@@ -284,11 +285,15 @@ function App() {
       const last = Number(localStorage.getItem(LAST_CHECK_KEY) || "0");
       if (!forceColdStart && last && Date.now() - last < CHECK_INTERVAL_MS) return;
       try {
-        const res = await invoke<{ updateAvailable: boolean; latestVersion?: string }>("check_for_update");
+        const res = await invoke<{ updateAvailable: boolean; latestVersion?: string; notes?: string }>("check_for_update");
         localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
         setUpdateReady(res.updateAvailable);
         if (res.updateAvailable && res.latestVersion) {
-          setNotice(`Plico v${res.latestVersion} is available. Open Settings to update.`);
+          const shortNotes = (res.notes || "")
+            .split(/\r?\n/)
+            .map(l => l.trim().replace(/^[-*]\s+/, ""))
+            .find(l => l.length > 0 && !l.startsWith("#")) || "A newer version is ready to install.";
+          setUpdatePrompt({ version: res.latestVersion, notes: shortNotes.slice(0, 120) });
         }
       } catch {
         // Silent background check: ignore offline or unpublished releases.
@@ -744,7 +749,21 @@ function App() {
               <button className="nav-row" title="Settings" aria-label="Settings" onClick={() => setModal({ kind: "settings" })}>
                 <Gear size={19} /><span>Settings</span>{updateReady && <span className="update-dot" aria-label="Update available" />}
               </button>
-              <div className="status"><span className="status-dot" />{settings?.driveConnected ? (syncing ? "Syncing..." : "Drive connected") : "Stored on this device"}</div>
+              <div className="status">
+                <span className="status-dot" />
+                {settings?.driveConnected
+                  ? syncing
+                    ? "Syncing..."
+                    : (() => {
+                        const ms = Number(settings.lastSync || "0");
+                        if (!Number.isFinite(ms) || ms <= 0) return "Drive connected";
+                        const mins = Math.floor((Date.now() - ms) / 60000);
+                        if (mins < 1) return "Synced just now";
+                        if (mins < 60) return `Synced ${mins}m ago`;
+                        return `Synced ${new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+                      })()
+                  : "Stored on this device"}
+              </div>
             </div>
           </aside>
 
@@ -1022,6 +1041,28 @@ function App() {
             </FloatingPanel>
           )}
 
+          {updatePrompt && modal?.kind !== "settings" && (
+            <div className="update-popup" role="dialog" aria-label="Update available">
+              <div className="update-popup-copy">
+                <strong>Plico v{updatePrompt.version} available</strong>
+                <span>{updatePrompt.notes}</span>
+              </div>
+              <div className="update-popup-actions">
+                <button type="button" className="text-button" onClick={() => setUpdatePrompt(null)}>Later</button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    setUpdatePrompt(null);
+                    setModal({ kind: "settings" });
+                  }}
+                >
+                  Update
+                </button>
+              </div>
+            </div>
+          )}
+
           {notice && (
             <div className="toast">
               {notice}
@@ -1082,7 +1123,7 @@ function App() {
                   <>
                     <h2>{modalItem.trashedAt ? "Delete permanently?" : modalItem.kind === "note" ? "Move note to bin?" : `Delete ${modalItem.kind}?`}</h2>
                     <p>{titleOf(modalItem)}</p>
-                    {modalItem.kind === "note" && !modalItem.trashedAt && <p>You can restore this note for 15 days.</p>}
+                    {modalItem.kind === "note" && !modalItem.trashedAt && <p>You can restore this note for {settings?.binRetentionDays ?? 15} days.</p>}
                     <div className="modal-buttons">
                       <button className="tonal" onClick={() => setModal(null)}>Cancel</button>
                       <button

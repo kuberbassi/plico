@@ -28,6 +28,7 @@ export type SettingsData = {
   driveConnected: boolean;
   driveOAuthConfigured?: boolean;
   lastSync: string | null;
+  binRetentionDays?: number;
 };
 
 export const titleOf = (item: Item) => item.title.trim() || `Untitled ${item.kind}`;
