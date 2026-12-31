@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowSquareOut,
-  CaretDown,
   Cloud,
   DownloadSimple,
   EnvelopeSimple,
@@ -17,6 +16,7 @@ import {
   UploadSimple,
 } from "@phosphor-icons/react";
 import { DesktopUpdateCard } from "./DesktopUpdateCard";
+import { SelectField } from "./ReminderFields";
 import type { SettingsData, ThemeMode } from "./types";
 
 const GEMINI_MODELS = [
@@ -245,18 +245,13 @@ export function SettingsDialog({
           </label>
           <label style={{ marginTop: 10 }}>
             Model
-            <div className="settings-select-wrap">
-              <select
-                className="settings-select"
-                value={settings?.geminiModel || "gemini-3.1-flash-lite"}
-                onChange={(event) => core("gemini_config", { model: event.target.value }).then(refresh).catch(report)}
-              >
-                {GEMINI_MODELS.map((m) => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </select>
-              <CaretDown size={15} className="settings-select-caret" aria-hidden="true" />
-            </div>
+            <SelectField
+              label="Gemini model"
+              className="settings-select-trigger"
+              value={settings?.geminiModel || "gemini-3.1-flash-lite"}
+              options={GEMINI_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+              onChange={(model) => void core("gemini_config", { model }).then(refresh).catch(report)}
+            />
           </label>
           <div className="setting-actions">
             <button
