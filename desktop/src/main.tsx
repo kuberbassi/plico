@@ -536,6 +536,10 @@ function App() {
         .slice()
         .sort((a, b) => {
           if (view === "recent") return (b.openedAt ?? 0) - (a.openedAt ?? 0);
+          // Todos always stay in newest-first order regardless of Notes sort filter.
+          if (view === "todos" || (a.kind === "todo" && b.kind === "todo")) {
+            return b.createdAt - a.createdAt || b.id.localeCompare(a.id);
+          }
           if (sortBy === "created-asc") return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
           if (sortBy === "updated-desc") return b.updatedAt - a.updatedAt || b.id.localeCompare(a.id);
           if (sortBy === "updated-asc") return a.updatedAt - b.updatedAt || a.id.localeCompare(b.id);
@@ -961,12 +965,14 @@ function App() {
                     </div>
                   ) : (
                     <div className={visible.length > 0 && visible.every(item => item.kind === "note") && view !== "todos" ? (notesLayout === "grid" ? "notes-grid" : "notes-list") : "item-stack"}>
-                      {visible.map(item => renderItem(item, view === "todos" ? visible : undefined))}
+                      {(view === "todos" ? todos : visible).map(item => renderItem(item, view === "todos" ? todos : undefined))}
                       {visible.length === 0 && query && <p className="empty-copy">No matching items</p>}
                       {visible.length === 0 && view === "archive" && <p className="empty-copy">Your archive is empty</p>}
                       {view === "bin" && (
                         <p className="empty-copy">
-                          {visible.length ? "Notes are permanently deleted after 15 days." : "Your bin is empty. Deleted notes stay here for 15 days."}
+                          {visible.length
+                            ? `Notes are permanently deleted after ${settings?.binRetentionDays ?? 15} days.`
+                            : `Your bin is empty. Deleted notes stay here for ${settings?.binRetentionDays ?? 15} days.`}
                         </p>
                       )}
                       {canAdd && <button className="stack-add" onClick={add}><Plus size={18} />{view === "todos" ? "Add todo" : view === "notes" ? "Add note" : "Add item"}</button>}

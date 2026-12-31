@@ -1116,7 +1116,7 @@ impl Store {
         Ok(json!({
             "ok": pragma == "ok" && fts_count as usize == live_searchable,
             "sqlite": pragma,
-            "items": items.iter().filter(|i| !i.deleted).count(),
+            "items": live_searchable,
             "trashed": items.iter().filter(|i| !i.deleted && i.trashed_at.is_some()).count(),
             "tombstones": items.iter().filter(|i| i.deleted).count(),
             "ftsRows": fts_count,

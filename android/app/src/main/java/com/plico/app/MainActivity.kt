@@ -548,6 +548,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                         }).let { collection ->
                             when {
                                 page=="recent" -> collection.sortedByDescending{it.opened?:0L}
+                                page=="todos" -> collection.sortedWith(compareByDescending<Item>{it.created}.thenByDescending{it.id})
                                 sortBy=="created-asc" -> collection.sortedWith(compareBy<Item>{it.created}.thenBy{it.id})
                                 sortBy=="updated-desc" || sortBy=="updated" -> collection.sortedWith(compareByDescending<Item>{it.updated}.thenByDescending{it.id})
                                 sortBy=="updated-asc" -> collection.sortedWith(compareBy<Item>{it.updated}.thenBy{it.id})
@@ -587,6 +588,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                             sortBy=sortBy,
                             onSortBy={next->sortBy=next;prefs.edit().putString("notes_sort",next).apply()},
                             binCount=binCount,
+                            binRetentionDays=settings.optInt("binRetentionDays", 15),
                             onEmptyBin={dialog="empty_bin"},
                             isDark=isDark,onToggleTheme={onThemeMode(if(isDark)"light" else "dark")},
                         )
@@ -768,7 +770,7 @@ private fun Plico(themeMode:String,onThemeMode:(String)->Unit,widgetAction:Strin
                             Text(actionItem.displayTitle,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
                     }
-                    if(isNoteToBin)Text("You can restore this note from the bin for 15 days.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(isNoteToBin)Text("You can restore this note from the bin for ${settings.optInt("binRetentionDays", 15)} days.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={dialog=""}){Text("Cancel")}
                         Spacer(Modifier.weight(1f))
@@ -1052,6 +1054,7 @@ private fun WorkspaceContent(
     sortBy:String,
     onSortBy:(String)->Unit,
     binCount:Int,
+    binRetentionDays:Int = 15,
     onEmptyBin:()->Unit,
     isDark:Boolean,onToggleTheme:()->Unit,
 ) {
@@ -1065,7 +1068,13 @@ private fun WorkspaceContent(
             else compareByDescending<Item>{it.created}.thenByDescending{it.id}
         )
     }
-    val displayItems=if(grouped)todoItems+noteItems else items
+    val displayItems=when {
+        grouped -> todoItems + noteItems
+        page=="todos" -> todoItems
+        page=="recent" -> items
+        items.isNotEmpty() && items.all{it.kind=="todo"} -> todoItems
+        else -> items
+    }
     var draggingTodoId by remember{mutableStateOf<String?>(null)}
     var todoDropTargetIdx by remember{mutableStateOf<Int?>(null)}
     LaunchedEffect(focusTodo,items.size){
@@ -1261,7 +1270,7 @@ private fun WorkspaceContent(
                 }else drawItems(noteItems)
             }else drawItems(displayItems)
             if(items.isEmpty()&&(query.isNotBlank()||(page=="archive"||page=="bin")))item(key="empty-state",contentType="empty-state",span={GridItemSpan(maxLineSpan)}){
-                Text(if(query.isNotBlank())"No matching items" else if(page=="bin")"Your bin is empty. Notes stay here for 15 days." else "Your archive is empty",Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if(query.isNotBlank())"No matching items" else if(page=="bin")"Your bin is empty. Notes stay here for $binRetentionDays days." else "Your archive is empty",Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(!grouped&&page!="archive"&&page!="bin"&&query.isBlank())item(key="add-row",contentType="add-row",span={GridItemSpan(maxLineSpan)}){AddButton(page,onCreate,primary=false)}
         }
