@@ -74,7 +74,7 @@ export function SettingsDialog({
   const [backupNotice, setBackupNotice] = useState("");
   const [driveNotice, setDriveNotice] = useState("");
   const [driveBusy, setDriveBusy] = useState(false);
-  const [driveLatest, setDriveLatest] = useState<{ fileId: string; name: string; size: number; modifiedTime: string } | null>(null);
+  const [driveLatest, setDriveLatest] = useState<{ fileId: string; name: string; size: number; modifiedTime: string; isOwnDevice?: boolean } | null>(null);
   const [driveHint, setDriveHint] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const backupInput = useRef<HTMLInputElement>(null);
@@ -85,9 +85,9 @@ export function SettingsDialog({
       return;
     }
     let active = true;
-    core<{ fileId: string; name: string; size: number; modifiedTime: string } | null>("drive_latest")
+    core<{ fileId: string; name: string; size: number; modifiedTime: string; isOwnDevice?: boolean } | null>("drive_latest")
       .then((res) => { if (active) setDriveLatest(res); })
-      .catch(() => {});
+      .catch(() => { if (active) setDriveLatest(null); });
     return () => { active = false; };
   }, [settings?.driveConnected, settings?.lastSync]);
 
@@ -101,9 +101,11 @@ export function SettingsDialog({
       const a = document.createElement("a");
       a.href = url;
       a.download = res.name || "plico-cloud-snapshot.json";
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       URL.revokeObjectURL(url);
-      setDriveNotice("Downloaded latest cloud snapshot.");
+      setDriveNotice(`Downloaded ${res.name || "latest cloud snapshot"}.`);
     } catch (error) {
       report(error);
     } finally {
@@ -112,13 +114,18 @@ export function SettingsDialog({
   };
 
   const restoreDriveLatest = async () => {
-    if (!window.confirm("Merge the latest Google Drive snapshot into your local workspace?")) return;
+    if (!window.confirm("Merge the latest Google Drive snapshot into your local workspace? Newer local edits and deletions are kept.")) return;
     setDriveBusy(true);
     setDriveNotice("");
     try {
-      const res = await core<{ mergedItems: number }>("drive_restore", { fileId: driveLatest?.fileId ?? "" });
+      const res = await core<{ mergedItems: number; mergedAttachments?: number }>("drive_restore", { fileId: driveLatest?.fileId ?? "" });
       await refresh();
-      setDriveNotice(`Restored and merged ${res.mergedItems} items from Drive.`);
+      const att = res.mergedAttachments ?? 0;
+      setDriveNotice(
+        res.mergedItems === 0 && att === 0
+          ? "Already up to date with Drive snapshot."
+          : `Merged ${res.mergedItems} updated item${res.mergedItems === 1 ? "" : "s"}${att > 0 ? ` and ${att} file${att === 1 ? "" : "s"}` : ""} from Drive.`,
+      );
     } catch (error) {
       report(error);
     } finally {
@@ -269,7 +276,7 @@ export function SettingsDialog({
               {driveLatest && (
                 <div className="backup-retention" style={{ marginTop: 12 }}>
                   <div className="backup-retention-head">
-                    <strong>Latest cloud snapshot</strong>
+                    <strong>{driveLatest.isOwnDevice ? "Latest cloud snapshot (this device)" : "Latest cloud snapshot"}</strong>
                     <span>
                       {driveLatest.modifiedTime ? new Date(driveLatest.modifiedTime).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : driveLatest.name}
                       {driveLatest.size > 0 ? ` · ${formatBytes(driveLatest.size)}` : ""}

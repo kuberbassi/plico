@@ -740,7 +740,15 @@ pub fn sync(store: &mut Store) -> Result<Value> {
     sync_with_endpoints(store, DRIVE, UPLOAD, &token, &http)
 }
 
-fn find_latest_drive_file(drive_base: &str, token: &str, http: &Client) -> Result<Option<Value>> {
+fn find_latest_drive_file(
+    store: &Store,
+    drive_base: &str,
+    token: &str,
+    http: &Client,
+) -> Result<Option<Value>> {
+    let own_name = store
+        .setting("device_id")?
+        .map(|id| format!("plico-{}.json", sanitize_device_id(&id)));
     let mut page = String::new();
     let mut pages_fetched = 0usize;
     let mut latest: Option<(String, Value)> = None;
@@ -790,11 +798,14 @@ fn find_latest_drive_file(drive_base: &str, token: &str, http: &Client) -> Resul
         }
     }
     Ok(latest.map(|(_, f)| {
+        let name = f["name"].as_str().unwrap_or("");
+        let is_own = own_name.as_deref() == Some(name);
         json!({
             "fileId": f["id"].as_str().unwrap_or(""),
-            "name": f["name"].as_str().unwrap_or(""),
+            "name": name,
             "size": f["size"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
             "modifiedTime": f["modifiedTime"].as_str().unwrap_or(""),
+            "isOwnDevice": is_own,
         })
     }))
 }
@@ -802,7 +813,7 @@ fn find_latest_drive_file(drive_base: &str, token: &str, http: &Client) -> Resul
 pub fn latest_snapshot(store: &mut Store) -> Result<Value> {
     let http = client()?;
     let token = access_token(store, &http)?;
-    Ok(find_latest_drive_file(DRIVE, &token, &http)?.unwrap_or(Value::Null))
+    Ok(find_latest_drive_file(store, DRIVE, &token, &http)?.unwrap_or(Value::Null))
 }
 
 fn fetch_drive_snapshot_bytes(
@@ -813,10 +824,21 @@ fn fetch_drive_snapshot_bytes(
     let token = access_token(store, &http)?;
     let meta = match file_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
-            validate_drive_file_id(id)?;
-            json!({ "fileId": id, "name": format!("plico-cloud.json"), "modifiedTime": "" })
+            let safe_id = validate_drive_file_id(id)?;
+            let meta_resp = http
+                .get(format!("{DRIVE}/{safe_id}"))
+                .bearer_auth(&token)
+                .query(&[("fields", "id,name,modifiedTime")])
+                .send()?;
+            check_drive_status(&meta_resp, "reading cloud snapshot metadata")?;
+            let m: Value = meta_resp.json()?;
+            json!({
+                "fileId": safe_id,
+                "name": m["name"].as_str().unwrap_or("plico-cloud.json"),
+                "modifiedTime": m["modifiedTime"].as_str().unwrap_or(""),
+            })
         }
-        None => find_latest_drive_file(DRIVE, &token, &http)?
+        None => find_latest_drive_file(store, DRIVE, &token, &http)?
             .ok_or("No cloud snapshot found in Google Drive yet.")?,
     };
     let id = require(&meta, "fileId")?;
@@ -849,14 +871,16 @@ pub fn restore_snapshot(store: &mut Store, args: &Value) -> Result<Value> {
     let _sync = SYNC.lock().map_err(|_| "Sync lock failed")?;
     let (meta, bytes) = fetch_drive_snapshot_bytes(store, args["fileId"].as_str())?;
     let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
-    let count = snapshot.items.len();
+    let total_items = snapshot.items.len();
     let _writes = WRITES.lock().map_err(|_| "Workspace lock failed")?;
-    store.merge(snapshot)?;
+    let (merged_items, merged_attachments) = store.merge(snapshot)?;
     let synced_at = now();
     store.set_setting("last_sync", &synced_at.to_string())?;
     Ok(json!({
         "ok": true,
-        "mergedItems": count,
+        "mergedItems": merged_items,
+        "mergedAttachments": merged_attachments,
+        "totalItems": total_items,
         "name": meta["name"],
         "modifiedTime": meta["modifiedTime"],
         "syncedAt": synced_at,

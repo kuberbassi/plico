@@ -1878,31 +1878,33 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
     var driveNotice by remember{mutableStateOf<String?>(null)}
     var driveBusy by remember{mutableStateOf(false)}
     var driveLatest by remember{mutableStateOf<JSONObject?>(null)}
-    var pendingDriveDownload by remember{mutableStateOf(false)}
+    var pendingDriveFileId by rememberSaveable{mutableStateOf<String?>(null)}
     var driveReconnectHint by remember{mutableStateOf(false)}
     var backupBusy by remember{mutableStateOf(false)}
     LaunchedEffect(connected, settings.optString("lastSync", "")){
         if(!connected){ driveLatest = null; return@LaunchedEffect }
         runCatching { withContext(io){ Core.call(context, "drive_latest") as? JSONObject } }
             .onSuccess { res -> driveLatest = if(res != null && res.optString("fileId").isNotBlank()) res else null }
+            .onFailure { err -> driveNotice = "Could not load cloud snapshot: ${err.message ?: "offline"}" }
+    }
+    val downloadDriveSnapshot=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+        val targetId = pendingDriveFileId
+        pendingDriveFileId = null
+        if(uri!=null)scope.launch{
+            driveBusy=true;driveNotice=null
+            try{
+                val res=withContext(io){
+                    val data=Core.call(context,"drive_download",obj("fileId" to (targetId ?: driveLatest?.optString("fileId") ?: ""))) as JSONObject
+                    val bytes=data.getString("data").toByteArray(Charsets.UTF_8)
+                    context.contentResolver.openOutputStream(uri)?.use{it.write(bytes)}
+                    data
+                }
+                driveNotice="Downloaded ${res.optString("name","cloud snapshot")}."
+            }catch(e:Exception){onError(e)}finally{driveBusy=false}
+        }
     }
     val exportBackup=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")){uri->
-        val isDriveJson = pendingDriveDownload
-        pendingDriveDownload = false
         if(uri!=null)scope.launch{
-            if(isDriveJson){
-                driveBusy=true;driveNotice=null
-                try{
-                    val res=withContext(io){
-                        val data=Core.call(context,"drive_download",obj("fileId" to (driveLatest?.optString("fileId")?:""))) as JSONObject
-                        val bytes=data.getString("data").toByteArray(Charsets.UTF_8)
-                        context.contentResolver.openOutputStream(uri)?.use{it.write(bytes)}
-                        data
-                    }
-                    driveNotice="Downloaded ${res.optString("name","cloud snapshot")}."
-                }catch(e:Exception){onError(e)}finally{driveBusy=false}
-                return@launch
-            }
             backupBusy=true;driveReconnectHint=false
             try{
                 val res=withContext(io){
@@ -1973,18 +1975,21 @@ private fun SettingsDialog(settings:JSONObject,connected:Boolean,connectingDrive
                     }
                     driveLatest?.let { snap ->
                         Column(Modifier.fillMaxWidth().padding(top=6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            Text("Latest cloud snapshot · ${snap.optString("modifiedTime").take(19).replace("T"," ")}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            val label = if(snap.optBoolean("isOwnDevice", false)) "Latest cloud snapshot (this device)" else "Latest cloud snapshot"
+                            Text("$label · ${snap.optString("modifiedTime").take(19).replace("T"," ")}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                 OutlinedButton(enabled=!driveBusy&&!syncing,onClick={
-                                    pendingDriveDownload=true
-                                    exportBackup.launch(snap.optString("name","plico-cloud.json"))
+                                    pendingDriveFileId=snap.optString("fileId")
+                                    downloadDriveSnapshot.launch(snap.optString("name","plico-cloud.json"))
                                 },shape=RoundedCornerShape(50),modifier=Modifier.weight(1f)){Text("Download")}
                                 FilledTonalButton(enabled=!driveBusy&&!syncing,onClick={
                                     scope.launch{
                                         driveBusy=true;driveNotice=null
                                         try{
                                             val res=withContext(io){Core.call(context,"drive_restore",obj("fileId" to snap.optString("fileId"))) as JSONObject}
-                                            driveNotice="Restored and merged ${res.optInt("mergedItems")} items from Drive."
+                                            val items=res.optInt("mergedItems")
+                                            val files=res.optInt("mergedAttachments")
+                                            driveNotice=if(items==0 && files==0) "Already up to date with Drive snapshot." else "Merged $items updated item${if(items==1)"" else "s"}${if(files>0)" and $files file${if(files==1)"" else "s"}" else ""} from Drive."
                                             onRefresh()
                                         }catch(e:Exception){onError(e)}finally{driveBusy=false}
                                     }
