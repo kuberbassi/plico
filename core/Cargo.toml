@@ -1,6 +1,6 @@
 [package]
 name = "plico-core"
-version = "1.0.24"
+version = "1.0.25"
 edition = "2021"
 license = "AGPL-3.0-only"
 authors = ["Kuber Bassi <me@kuberbassi.com>"]
